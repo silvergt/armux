@@ -845,6 +845,38 @@ ipcMain.handle('preview:html', (e, { sftpId, filePath, name, content, external, 
   return { url, original: false, opened: Boolean(external) };
 });
 
+/*
+ * PDF 등 "그대로 열어야 하는 파일" 을 임시 파일로 꺼내 준다.
+ *
+ * 로컬 파일이면 원본을 그대로 쓰고(복사하지 않는다), 원격 파일이면 받아 온 내용을
+ * 앱 임시 폴더에 쓴다. 돌려주는 주소(file://)는 뷰어 안의 화면이 그대로 연다.
+ */
+ipcMain.handle('preview:file', (e, { sftpId, filePath, name, base64, external }) => {
+  try {
+    if (sftpId && sftp.isLocal(sftpId) && filePath) {
+      const real = sftp.localPathOf(filePath);
+      if (fs.existsSync(real)) {
+        const url = pathToFileURL(real).href;
+        if (external) shell.openExternal(url).catch(() => {});
+        return { url, original: true, opened: Boolean(external) };
+      }
+    }
+  } catch (err) {
+    /* 원본을 못 쓰면 아래에서 임시 파일로 */
+  }
+
+  sweepPreviews();
+  fs.mkdirSync(PREVIEW_DIR, { recursive: true });
+  const safe = String(name || 'file')
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .slice(-60);
+  const out = path.join(PREVIEW_DIR, `${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}-${safe}`);
+  fs.writeFileSync(out, Buffer.from(String(base64 || ''), 'base64'));
+  const url = pathToFileURL(out).href;
+  if (external) shell.openExternal(url).catch(() => {});
+  return { url, original: false, opened: Boolean(external) };
+});
+
 /* --------------------------------- IPC: 메모장 -------------------------------- */
 
 ipcMain.handle('notes:list', () => notes.list());

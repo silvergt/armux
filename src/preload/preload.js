@@ -37,7 +37,9 @@ contextBridge.exposeInMainWorld('armux', {
 
   /** HTML 을 쪽으로 보기 (뷰어의 "웹으로 보기") */
   preview: {
-    html: (payload) => ipcRenderer.invoke('preview:html', payload)
+    html: (payload) => ipcRenderer.invoke('preview:html', payload),
+    // PDF 처럼 그대로 열어야 하는 파일
+    file: (payload) => ipcRenderer.invoke('preview:file', payload)
   },
 
   /** 파일 탐색기(SFTP) */

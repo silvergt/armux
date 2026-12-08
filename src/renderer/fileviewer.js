@@ -43,6 +43,7 @@ window.FileViewer = (function () {
 
   function kindOf(name) {
     const e = extOf(name);
+    if (e === 'pdf') return 'pdf';
     if (e === 'ipynb') return 'ipynb';
     if (e === 'parquet' || e === 'pq') return 'parquet';
     if (IMAGE.includes(e)) return 'image';
@@ -262,6 +263,7 @@ window.FileViewer = (function () {
       body.innerHTML = '<div class="fv-loading">불러오는 중…</div>';
       try {
         if (state.kind === 'parquet') return renderParquet();
+        if (state.kind === 'pdf') return renderPdf();
         const res = await api.sftp.readFile(opts.sftpId(), opts.path);
         state.size = res.size;
         if (state.kind === 'image') return renderImage(res.base64);
@@ -277,7 +279,7 @@ window.FileViewer = (function () {
 
     /* --------------------------------- 저장 --------------------------------- */
     async function save() {
-      if (state.kind === 'image' || state.kind === 'parquet') return;
+      if (state.kind === 'image' || state.kind === 'parquet' || state.kind === 'pdf') return;
       try {
         setStatus('저장 중…', true);
         await api.sftp.writeFile(opts.sftpId(), opts.path, utf8ToB64(state.content));
@@ -761,6 +763,68 @@ window.FileViewer = (function () {
       }
     }
 
+    /* --------------------------- 렌더: PDF · 웹으로 보기 -------------------------- */
+
+    /** 이 뷰어 안에 화면(webview)을 깔고 그 주소를 연다 */
+    function showWeb(url) {
+      body.innerHTML = '';
+      const view = document.createElement('webview');
+      view.className = 'fv-web';
+      view.setAttribute('src', url);
+      view.setAttribute('plugins', ''); // PDF 는 이것이 있어야 그려진다
+      view.setAttribute('partition', 'persist:armux-preview');
+      body.appendChild(view);
+      return view;
+    }
+
+    /** 이 파일을 열 수 있는 주소(file://)를 만든다 */
+    async function previewUrl(external) {
+      if (state.kind === 'pdf') {
+        // 그대로 열어야 하는 파일 — 로컬이면 원본, 원격이면 받아서 임시 파일로
+        let base64 = null;
+        const localTry = await api.preview.file({
+          sftpId: opts.sftpId ? opts.sftpId() : null,
+          filePath: opts.path,
+          name: opts.name,
+          external: Boolean(external)
+        });
+        if (localTry && localTry.original) return localTry;
+        const res = await api.sftp.readFile(opts.sftpId(), opts.path);
+        base64 = res.base64;
+        return api.preview.file({
+          sftpId: null,
+          filePath: opts.path,
+          name: opts.name,
+          base64,
+          external: Boolean(external)
+        });
+      }
+      // HTML — 지금 화면의 내용(저장 안 한 수정 포함)
+      return api.preview.html({
+        sftpId: opts.sftpId ? opts.sftpId() : null,
+        filePath: opts.path,
+        name: opts.name,
+        content: state.content,
+        dirty: Boolean(state.dirty),
+        external: Boolean(external)
+      });
+    }
+
+    /** PDF: 뷰어 안에서 바로 본다 */
+    async function renderPdf() {
+      tools.innerHTML = '';
+      addTool('브라우저', '이 PC 의 기본 브라우저로 엽니다', () => openAsWeb(true));
+      body.innerHTML = '<div class="fv-loading">PDF 를 여는 중…</div>';
+      try {
+        const res = await previewUrl(false);
+        if (!res || !res.url) throw new Error('주소를 만들지 못했습니다');
+        showWeb(res.url);
+        setStatus(res.original ? 'PDF (원본 파일)' : 'PDF (서버에서 받아 왔습니다)', true);
+      } catch (e) {
+        body.innerHTML = `<div class="fv-loading">PDF 를 열지 못했습니다: ${esc(cleanErr(e))}</div>`;
+      }
+    }
+
     /* ------------------------------ HTML 웹으로 보기 ----------------------------- */
 
     /**
@@ -769,28 +833,32 @@ window.FileViewer = (function () {
      */
     async function openAsWeb(external) {
       try {
-        setStatus('웹으로 여는 중…', true);
-        const res = await api.preview.html({
-          sftpId: opts.sftpId ? opts.sftpId() : null,
-          filePath: opts.path,
-          name: opts.name,
-          content: state.content,
-          dirty: Boolean(state.dirty),
-          external: Boolean(external)
-        });
+        setStatus(external ? '브라우저로 여는 중…' : '웹으로 보는 중…', true);
+        const res = await previewUrl(external);
         if (!res || !res.url) throw new Error('주소를 만들지 못했습니다');
-        // 바깥 브라우저는 메인이 이미 열었다(res.opened). 판으로 보는 쪽만 여기서 연다.
-        if (!external && opts.onOpenWeb) opts.onOpenWeb(res.url, opts.name);
+        if (external) {
+          setStatus('브라우저로 열었습니다', true); // 바깥 브라우저는 메인이 이미 열었다
+          return;
+        }
         /*
-         * 원격 파일은 지금 화면의 내용만 임시 파일로 옮겨 띄운다. 그래서 그 HTML 이
-         * 옆에 있는 css·js·이미지를 불러 쓰고 있으면 그 부분은 비어 보인다.
+         * 새 판을 만들지 않고 이 판을 그대로 웹 화면으로 바꾼다.
+         * 코드를 다시 보려면 "코드로 보기" 를 누른다 — 같은 자리에서 오간다.
          */
+        state.mode = 'web';
+        tools.innerHTML = '';
+        addTool('코드로 보기', '다시 코드로', () => {
+          state.mode = 'edit';
+          renderText();
+        });
+        addTool('새로 그리기', '지금 내용으로 다시 그립니다', () => openAsWeb(false));
+        addTool('브라우저', '이 PC 의 기본 브라우저로 엽니다', () => openAsWeb(true));
+        showWeb(res.url);
         setStatus(
           res.original
-            ? '웹으로 열었습니다 (원본 파일 그대로)'
+            ? '웹으로 보는 중 (원본 파일 그대로)'
             : state.dirty
-              ? '웹으로 열었습니다 (저장하지 않은 지금 내용) — 옆 파일(css·이미지)은 함께 불러오지 못합니다'
-              : '웹으로 열었습니다 — 서버에 있는 css·이미지 등 옆 파일은 함께 불러오지 못합니다',
+              ? '웹으로 보는 중 (저장하지 않은 지금 내용) — 옆 파일(css·이미지)은 함께 불러오지 못합니다'
+              : '웹으로 보는 중 — 서버에 있는 css·이미지 등 옆 파일은 함께 불러오지 못합니다',
           true
         );
       } catch (e) {
