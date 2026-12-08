@@ -14,7 +14,8 @@
  * 만들 수 없다 — 작업 중에는 위쪽에 "작업 중" 표시만 돈다.
  */
 window.ClaudeChat = (function () {
-  const POLL_MS = 1200;
+  const POLL_FAST = 1200; // 작업 중이거나 방금 새 글이 붙었을 때
+  const POLL_SLOW = 2500; // 조용할 때 (원격 서버에 쓸데없이 명령을 보내지 않는다)
   const esc = (s) =>
     String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -72,6 +73,10 @@ window.ClaudeChat = (function () {
     /* -------------------------------- 본문 -------------------------------- */
     const log = document.createElement('div');
     log.className = 'ccv-log';
+    const more = document.createElement('button');
+    more.className = 'ccv-more hidden';
+    more.textContent = '이전 대화 더 보기';
+    log.appendChild(more);
     const empty = document.createElement('div');
     empty.className = 'ccv-empty';
     empty.textContent = '대화를 불러오는 중…';
@@ -116,6 +121,13 @@ window.ClaudeChat = (function () {
     let file = null;
     let offset = -1;
     let paneKey = null; // 지금 보고 있는 tmux 창 (바뀌면 기록도 갈아탄다)
+    let topOffset = null; // 지금 화면에 올라온 것 중 가장 앞 자리 (그 앞을 더 불러올 때 쓴다)
+    let atStart = false; // 기록의 맨 처음까지 올라왔다
+    let loadingOlder = false;
+    let lastChangeAt = Date.now();
+    let pollEvery = POLL_FAST;
+    const FIRST = 20; // 열 때 먼저 그리는 개수
+    const MORE = 30; // 위로 올릴 때 더 가져오는 개수
     let timer = null;
     let dead = false;
     let showThinking = false;
@@ -133,14 +145,15 @@ window.ClaudeChat = (function () {
     });
 
     /** 지금까지 받은 메시지로 화면을 처음부터 다시 그린다 */
-    function redrawAll() {
+    function redrawAll(toBottom = true) {
       const all = items.slice();
       log.innerHTML = '';
+      log.appendChild(more); // "이전 대화 더 보기" 는 늘 맨 위에
       seen.clear();
       pendingThinking.length = 0;
       lastRole = null;
       for (const it of all) addItem(it);
-      log.scrollTop = log.scrollHeight;
+      if (toBottom) log.scrollTop = log.scrollHeight;
     }
 
     /** 바닥에 붙어 있었는지 (새 글이 와도 읽던 자리를 뺏지 않는다) */
@@ -242,8 +255,10 @@ window.ClaudeChat = (function () {
 
     function render(newItems) {
       if (!newItems.length) return;
+      lastChangeAt = Date.now();
       const stick = atBottom();
       if (empty.parentNode) empty.remove();
+      if (!more.parentNode) log.insertBefore(more, log.firstChild);
       for (const it of newItems) addItem(it);
       items = items.concat(newItems);
       if (stick) log.scrollTop = log.scrollHeight;
@@ -257,6 +272,9 @@ window.ClaudeChat = (function () {
     function switchTo(next) {
       file = next;
       offset = -1;
+      topOffset = null;
+      atStart = false;
+      more.classList.add('hidden');
       items = [];
       seen.clear();
       pendingThinking.length = 0;
@@ -302,20 +320,79 @@ window.ClaudeChat = (function () {
           }
           title.title = file;
         }
-        const res = await api.claudechat.read({ sessionId: sid, file, offset });
+        /*
+         * 처음에는 "최근 몇 개" 만 가져와 바로 그린다.
+         * 예전에는 뒤에서 400KB 를 통째로 가져와 수백 개를 한 번에 그렸는데, 원격
+         * 서버에서는 그 데이터를 받아 오는 것도, 받아서 그리는 것도 오래 걸려
+         * "대화를 불러오는 중…" 이 한참 떠 있었다.
+         */
+        const first = offset < 0;
+        const res = await api.claudechat.read(
+          first
+            ? { sessionId: sid, file, mode: 'tail', n: FIRST }
+            : { sessionId: sid, file, mode: 'follow', pos: offset }
+        );
         if (dead) return;
         if (res && res.error === 'no-file') {
           file = null; // 세션이 바뀌었을 수 있다 — 다음 번에 다시 찾는다
           return;
         }
         if (res && typeof res.nextOffset === 'number') offset = res.nextOffset;
+        if (first) {
+          topOffset = res && typeof res.startOffset === 'number' ? res.startOffset : null;
+          atStart = Boolean(res && res.atStart);
+          more.classList.toggle('hidden', atStart || topOffset == null);
+        }
         render((res && res.items) || []);
       } catch (e) {
         /* 한 번 못 읽어도 다음 틱에 다시 본다 */
       } finally {
         updateState();
+        reschedule();
       }
     }
+
+    /** 위쪽(더 오래된 쪽)을 더 불러와 앞에 붙인다 */
+    async function loadOlder() {
+      if (loadingOlder || atStart || topOffset == null || !file) return;
+      const sid = opts.sessionId();
+      if (!sid) return;
+      loadingOlder = true;
+      more.textContent = '불러오는 중…';
+      try {
+        const res = await api.claudechat.read({ sessionId: sid, file, mode: 'older', pos: topOffset, n: MORE });
+        if (dead) return;
+        const older = (res && res.items) || [];
+        if (res && typeof res.startOffset === 'number') topOffset = res.startOffset;
+        atStart = Boolean(res && res.atStart) || !older.length;
+        more.classList.toggle('hidden', atStart);
+        if (older.length) {
+          // 보고 있던 자리를 지키며 위에 끼워 넣는다
+          const before = log.scrollHeight;
+          const keep = log.scrollTop;
+          items = older.concat(items);
+          redrawAll(false);
+          log.scrollTop = keep + (log.scrollHeight - before);
+        }
+      } catch (e) {
+        /* 못 불러와도 아래 대화는 그대로 */
+      } finally {
+        loadingOlder = false;
+        more.textContent = '이전 대화 더 보기';
+      }
+    }
+    more.addEventListener('click', loadOlder);
+    /*
+     * 사람이 직접 위로 올렸을 때만 그 앞을 더 불러온다.
+     * 그냥 "맨 위에 있다" 로 판단하면, 대화가 짧아 스크롤이 생기지 않는 경우에도
+     * 계속 불러오게 된다.
+     */
+    let lastScrollTop = 0;
+    log.addEventListener('scroll', () => {
+      const up = log.scrollTop < lastScrollTop;
+      lastScrollTop = log.scrollTop;
+      if (up && log.scrollTop < 40) loadOlder();
+    });
 
     function updateState() {
       const busy = opts.isBusy && opts.isBusy();
@@ -340,6 +417,9 @@ window.ClaudeChat = (function () {
        */
       if (text.includes('\n')) opts.write(`\x1b[200~${text}\x1b[201~\r`);
       else opts.write(`${text}\r`);
+      lastChangeAt = Date.now(); // 방금 보냈으니 한동안 자주 들여다본다
+      reschedule();
+      setTimeout(tick, 350);
     }
     send.addEventListener('click', sendText);
 
@@ -400,7 +480,21 @@ window.ClaudeChat = (function () {
       ta.style.height = `${Math.min(160, ta.scrollHeight)}px`;
     });
 
-    timer = setInterval(tick, POLL_MS);
+    /*
+     * 다시 볼 간격은 상황에 맞춘다.
+     * 조용할 때까지 1.2초마다 두드리면, 원격 서버에 그만큼 명령을 계속 보내는 셈이다.
+     * (작업 중이거나 방금 글이 붙었으면 빠르게, 아니면 느리게)
+     */
+    function reschedule() {
+      const busy = (opts.isBusy && opts.isBusy()) || Date.now() - lastChangeAt < 10000;
+      const want = busy ? POLL_FAST : POLL_SLOW;
+      if (want === pollEvery) return;
+      pollEvery = want;
+      if (timer) clearInterval(timer);
+      timer = setInterval(tick, pollEvery);
+    }
+
+    timer = setInterval(tick, pollEvery);
     tick();
 
     return {

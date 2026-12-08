@@ -19,7 +19,6 @@
 
 const ssh = require('./ssh');
 
-const FIRST_TAIL = 400 * 1024; // 처음 읽을 때 뒤에서부터 이만큼
 const MAX_CHUNK = 2 * 1024 * 1024; // 한 번에 읽을 최대 바이트
 const CUT = 4000; // 도구 입력·결과 한 덩어리 최대 글자
 
@@ -31,29 +30,42 @@ function readerScript() {
   return `
 const fs = require('fs');
 // node -e 로 돌리므로 인자는 argv[1] 부터다 (스크립트 경로가 없다)
-const [file, offStr, maxStr, firstStr, cutStr] = process.argv.slice(1);
-const off = Number(offStr), max = Number(maxStr), first = Number(firstStr), CUT = Number(cutStr);
+const [file, modeArg, posArg, tailArg, maxStr, cutStr] = process.argv.slice(1);
+const mode = modeArg;            // 'tail'(최근 N개) | 'older'(그 앞 N개) | 'follow'(자리 이후 전부)
+const pos = Number(posArg);      // follow: 읽기 시작할 자리 / older: 이 자리 앞을 읽는다
+const tailN = Number(tailArg);   // 가져올 메시지 수
+const MAX = Number(maxStr), CUT = Number(cutStr);
+const WINDOW = 256 * 1024;       // 한 번에 훑을 바이트
+
 let st;
 try { st = fs.statSync(file); } catch (e) { console.log(JSON.stringify({ error: 'no-file' })); process.exit(0); }
 
-// 처음이면 끝부분만, 이어 읽기면 그 자리부터. 파일이 줄었으면(새 세션) 처음부터 다시.
-let start = off >= 0 && off <= st.size ? off : Math.max(0, st.size - first);
-const len = Math.min(st.size - start, max);
-const buf = Buffer.alloc(len);
-const fd = fs.openSync(file, 'r');
-fs.readSync(fd, buf, 0, len, start);
-fs.closeSync(fd);
-
-let text = buf.toString('utf8');
-let consumed = start + len;
-// 중간에서 시작했으면 잘린 첫 줄은 버린다
-if (start > 0 && off < 0) { const i = text.indexOf('\\n'); if (i >= 0) text = text.slice(i + 1); }
-// 마지막 줄이 아직 덜 쓰였으면 남겨 둔다 (다음에 처음부터 다시 읽도록 자리를 되돌린다)
-const lastNl = text.lastIndexOf('\\n');
-if (lastNl < 0) { console.log(JSON.stringify({ items: [], nextOffset: start, size: st.size })); process.exit(0); }
-const tailLen = Buffer.byteLength(text.slice(lastNl + 1), 'utf8');
-consumed -= tailLen;
-text = text.slice(0, lastNl);
+/**
+ * [start, end) 를 읽어 줄 단위로 돌려준다.
+ * dropPartial 이면 앞이 잘린 첫 줄을 버린다(뒤에서부터 훑을 때). 이어 읽기(follow)는
+ * 줄 경계에서 시작하므로 버리면 안 된다 — 버리면 새로 붙은 메시지를 통째로 놓친다.
+ */
+function slice(start, end, dropPartial) {
+  const len = Math.max(0, Math.min(end, st.size) - start);
+  if (!len) return { lines: [], offsets: [], from: start };
+  const buf = Buffer.alloc(Math.min(len, MAX));
+  const fd = fs.openSync(file, 'r');
+  fs.readSync(fd, buf, 0, buf.length, start);
+  fs.closeSync(fd);
+  let text = buf.toString('utf8');
+  let from = start;
+  if (start > 0 && dropPartial) {
+    const i = text.indexOf('\\n');
+    if (i >= 0) { from = start + Buffer.byteLength(text.slice(0, i + 1), 'utf8'); text = text.slice(i + 1); }
+    else return { lines: [], offsets: [], from: end };
+  }
+  const lines = text.split('\\n');
+  // 줄마다 그 줄이 시작하는 자리(바이트)를 같이 들고 다닌다 — "여기 앞을 더 보여 줘" 에 쓴다
+  const offsets = [];
+  let at = from;
+  for (const line of lines) { offsets.push(at); at += Buffer.byteLength(line, 'utf8') + 1; }
+  return { lines, offsets, from };
+}
 
 const cut = (s) => {
   s = typeof s === 'string' ? s : JSON.stringify(s);
@@ -61,14 +73,12 @@ const cut = (s) => {
   return s.length > CUT ? s.slice(0, CUT) + '\\n… (' + (s.length - CUT) + '자 더)' : s;
 };
 
-const items = [];
-for (const line of text.split('\\n')) {
-  if (!line.trim()) continue;
+/** 기록 한 줄 → 화면에 쓸 메시지 (아니면 null) */
+function compact(line) {
   let d;
-  try { d = JSON.parse(line); } catch (e) { continue; }
-  if (d.type !== 'user' && d.type !== 'assistant') continue;
-  const m = d.message || {};
-  const content = m.content;
+  try { d = JSON.parse(line); } catch (e) { return null; }
+  if (d.type !== 'user' && d.type !== 'assistant') return null;
+  const content = (d.message || {}).content;
   const blocks = [];
   if (typeof content === 'string') {
     if (content.trim()) blocks.push({ t: 'text', text: cut(content) });
@@ -77,24 +87,73 @@ for (const line of text.split('\\n')) {
       if (b.type === 'text') { if (String(b.text || '').trim()) blocks.push({ t: 'text', text: cut(b.text) }); }
       else if (b.type === 'thinking') blocks.push({ t: 'thinking', text: cut(b.thinking) });
       else if (b.type === 'tool_use') {
-        // 요약은 "자르기 전" 에 만든다 — 자른 뒤에는 JSON 이 깨져서 요약을 못 만든다
         const inp = b.input || {};
-        const sum = String(
-          inp.command || inp.file_path || inp.path || inp.pattern || inp.prompt || inp.description || ''
-        ).split('\\n')[0].slice(0, 140);
+        const sum = String(inp.command || inp.file_path || inp.path || inp.pattern || inp.prompt || inp.description || '')
+          .split('\\n')[0].slice(0, 140);
         blocks.push({ t: 'tool', id: b.id, name: b.name, sum, input: cut(JSON.stringify(inp, null, 1)) });
-      }
-      else if (b.type === 'tool_result') {
+      } else if (b.type === 'tool_result') {
         let out = b.content;
         if (Array.isArray(out)) out = out.map((x) => (x && x.type === 'text' ? x.text : '[' + ((x && x.type) || '?') + ']')).join('\\n');
         blocks.push({ t: 'result', id: b.tool_use_id, error: !!b.is_error, text: cut(out) });
       }
     }
   }
-  if (!blocks.length) continue;
-  items.push({ uuid: d.uuid, role: d.type, ts: d.timestamp || '', blocks });
+  if (!blocks.length) return null;
+  return { uuid: d.uuid, role: d.type, ts: d.timestamp || '', blocks };
 }
-console.log(JSON.stringify({ items, nextOffset: consumed, size: st.size, sessionId: items.length ? undefined : undefined }));
+
+/*
+ * 최근 N 개만 뒤에서부터 모은다.
+ *
+ * 채팅을 열 때 수백 개를 한꺼번에 보내면, 받아 오는 것도 그리는 것도 오래 걸려
+ * "불러오는 중" 이 한참 떠 있는다. 그래서 최근 몇 개만 먼저 주고, 위로 올리면
+ * 그 앞을 더 준다. 돌려줄 때 "첫 메시지가 시작하는 자리" 를 같이 알려 줘야
+ * 다음에 그 앞부터 이어서 읽을 수 있다.
+ */
+function collectBack(endPos, want) {
+  const items = [];
+  let startOffset = endPos;
+  let cur = endPos;
+  let more = false; // 더 앞에 읽을 것이 남아 있는가
+  while (items.length < want && cur > 0) {
+    const windowStart = Math.max(0, cur - WINDOW);
+    const { lines, offsets } = slice(windowStart, cur, windowStart > 0);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (items.length >= want) { more = true; break; }
+      const it = compact(lines[i]);
+      if (!it) continue;
+      items.unshift(it);
+      startOffset = offsets[i];
+    }
+    if (more) break;
+    cur = windowStart;
+  }
+  return { items, startOffset, atStart: !more && cur <= 0 };
+}
+
+if (mode === 'tail' || mode === 'older') {
+  const endPos = mode === 'older' ? Math.max(0, pos) : st.size;
+  const got = collectBack(endPos, tailN);
+  console.log(JSON.stringify({
+    items: got.items,
+    size: st.size,
+    nextOffset: mode === 'tail' ? st.size : undefined,
+    startOffset: got.startOffset,
+    atStart: got.atStart
+  }));
+  process.exit(0);
+}
+
+// follow: 지난번에 읽은 자리 다음부터 끝까지 (새로 붙은 것만)
+const start = pos >= 0 && pos <= st.size ? pos : st.size;
+const { lines } = slice(start, Math.min(st.size, start + MAX), false);
+let consumed = Math.min(st.size, start + MAX);
+// 마지막 줄이 아직 다 쓰이지 않았으면 다음 번으로 미룬다
+const last = lines.length ? lines[lines.length - 1] : '';
+if (last) { consumed -= Buffer.byteLength(last, 'utf8'); lines.pop(); }
+const items = [];
+for (const line of lines) { const it = compact(line); if (it) items.push(it); }
+console.log(JSON.stringify({ items, nextOffset: consumed, size: st.size }));
 `.trim();
 }
 
@@ -102,16 +161,25 @@ console.log(JSON.stringify({ items, nextOffset: consumed, size: st.size, session
 const q = (s) => `'${String(s).split("'").join(`'\\''`)}'`;
 
 /**
- * 기록 파일에서 새로 붙은 부분을 읽어 간추린다.
+ * 기록 파일에서 필요한 만큼만 읽어 간추린다.
+ *
  * @param {string} sessionId 살아 있는 터미널 세션 (그 연결로 명령을 하나 돌린다)
  * @param {string} file      기록 파일 경로
- * @param {number} offset    지난번에 읽은 자리 (처음이면 -1)
+ * @param {object} opt
+ *   mode   'tail'  — 최근 n 개 (채팅을 열 때)
+ *          'older' — pos 앞의 n 개 (위로 올려 더 볼 때)
+ *          'follow'— pos 다음에 새로 붙은 것 전부 (1.2초마다)
+ *   pos    자리(바이트)
+ *   n      가져올 메시지 수
  */
-async function read(sessionId, file, offset) {
-  const script = readerScript();
+async function read(sessionId, file, opt) {
+  const o = opt || {};
+  const mode = o.mode || 'follow';
+  const pos = o.pos == null ? -1 : o.pos;
+  const n = o.n || 20;
   const cmd =
-    `node -e ${q(script)} ${q(file)} ${q(String(offset == null ? -1 : offset))} ` +
-    `${q(String(MAX_CHUNK))} ${q(String(FIRST_TAIL))} ${q(String(CUT))}`;
+    `node -e ${q(readerScript())} ${q(file)} ${q(mode)} ${q(String(pos))} ` +
+    `${q(String(n))} ${q(String(MAX_CHUNK))} ${q(String(CUT))}`;
   const { stdout } = await ssh.exec(sessionId, cmd, 20000);
   const text = String(stdout || '');
   const i = text.indexOf('{');

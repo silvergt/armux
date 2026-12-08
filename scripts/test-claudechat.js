@@ -137,7 +137,7 @@ app.whenReady().then(async () => {
   // 새 메시지가 기록에 붙으면 화면에도 붙는다
   const before = await js(`activeLeaf().chat.el.querySelectorAll('.ccv-msg').length`);
   fs.appendFileSync(FIXTURE, JSON.stringify({ type: 'assistant', uuid: `new-${Date.now()}`, message: { role: 'assistant', content: [{ type: 'text', text: '새로 붙은 답변입니다' }] } }) + '\n');
-  await sleep(2500);
+  await sleep(4000);
   const after = await js(`activeLeaf().chat.el.querySelectorAll('.ccv-msg').length`);
   ok('기록에 새 메시지가 붙으면 화면에도 나타난다', after === before + 1 &&
     (await js(`activeLeaf().chat.el.textContent.includes('새로 붙은 답변입니다')`)), `${before} → ${after}`);
@@ -164,7 +164,7 @@ app.whenReady().then(async () => {
   // 표와 색(마크다운)이 제대로 그려지는가
   fs.appendFileSync(FIXTURE, JSON.stringify({ type: 'assistant', uuid: `tbl-${Date.now()}`,
     message: { role: 'assistant', content: [{ type: 'text', text: '| 항목 | 값 |\n|---|---|\n| 수익률 | 12% |\n\n`인라인코드` 와 **굵게**' }] } }) + '\n');
-  await sleep(2500);
+  await sleep(4000);
   const md = await js(`(() => { const r = activeLeaf().chat.el;
     return { 표: r.querySelectorAll('table.md-table').length, 셀: r.querySelectorAll('table.md-table td').length,
              인라인: r.querySelectorAll('.ccv-md code').length, 굵게: r.querySelectorAll('.ccv-md strong').length,
@@ -185,6 +185,35 @@ app.whenReady().then(async () => {
     (await js(`activeLeaf().chat.el.textContent.includes('다른 창의 대화입니다')`)) === true &&
     (await js(`!activeLeaf().chat.el.textContent.includes('리팩터링 해줘')`)) === true,
     await js(`activeLeaf().chat.el.querySelector('.ccv-title').title.split('/').pop()`));
+
+  // 많은 대화에서도 처음에는 최근 것만 그리고, 위로 올리면 그때 더 불러온다
+  {
+    const BIG = path.join(path.dirname(FIXTURE), 'big.jsonl');
+    const rows = [];
+    for (let i = 1; i <= 120; i++) {
+      rows.push(JSON.stringify({ type: 'user', uuid: `b-u${i}`, message: { role: 'user', content: `질문 ${i}` } }));
+      rows.push(JSON.stringify({ type: 'assistant', uuid: `b-a${i}`, message: { role: 'assistant', content: [{ type: 'text', text: `답변 ${i}` }] } }));
+    }
+    fs.writeFileSync(BIG, rows.join('\n') + '\n');
+    await js(`(() => { const l = activeLeaf();
+      l.transcriptByPane = { '%9': ${JSON.stringify(BIG)} };
+      l.probe = { panes: [{ id: '%9', visible: true, cmd: 'claude' }] }; return true })()`);
+    await sleep(4000);
+    const firstLoad = await js(`(() => { const r = activeLeaf().chat.el; return {
+      수: r.querySelectorAll('.ccv-msg').length,
+      최신: r.textContent.includes('답변 120'),
+      옛것: r.textContent.includes('질문 5'),
+      더보기: !r.querySelector('.ccv-more').classList.contains('hidden') } })()`);
+    ok('처음에는 최근 대화만 그린다 (240개 중 일부)', firstLoad.수 > 0 && firstLoad.수 <= 60 && firstLoad.최신 && !firstLoad.옛것, JSON.stringify(firstLoad));
+    ok('"이전 대화 더 보기" 가 나온다', firstLoad.더보기 === true);
+
+    const before = firstLoad.수;
+    await js(`(() => { activeLeaf().chat.el.querySelector('.ccv-more').click(); return true })()`);
+    await sleep(3000);
+    const after = await js(`activeLeaf().chat.el.querySelectorAll('.ccv-msg').length`);
+    ok('눌러서 이전 대화를 더 불러온다', after > before, `${before} → ${after}`);
+    ok('더 불러와도 최신 대화는 그대로 있다', await js(`activeLeaf().chat.el.textContent.includes('답변 120')`));
+  }
 
   // 터미널로 돌아가기
   await js(`(() => { const r = activeLeaf().chat.el; [...r.querySelectorAll('.ccv-hbtn')].find(b => b.textContent === '터미널').click(); return true })()`);

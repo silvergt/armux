@@ -781,7 +781,7 @@ ipcMain.handle('perf:main', () => perfSamples);
 
 // 터미널에서 도는 Claude 의 대화 기록을 찾아서 / 새로 붙은 만큼 읽어 온다
 ipcMain.handle('claudechat:find', (e, { sessionId, cwd }) => claudechat.find(sessionId, cwd));
-ipcMain.handle('claudechat:read', (e, { sessionId, file, offset }) => claudechat.read(sessionId, file, offset));
+ipcMain.handle('claudechat:read', (e, { sessionId, file, mode, pos, n }) => claudechat.read(sessionId, file, { mode, pos, n }));
 
 /* ------------------------------ HTML 웹으로 보기 ------------------------------ */
 
