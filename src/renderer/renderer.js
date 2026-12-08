@@ -3016,6 +3016,25 @@ function applyPaneBody(leaf) {
   syncChatButton(leaf);
 }
 
+/**
+ * 터미널 화면 아래쪽에 떠 있는 "작업 중" 상태줄을 그대로 가져온다.
+ *
+ *   "✻ Envisioning… (30s · ↓ 2.6k tokens · thinking more with high effort)"
+ *
+ * 채팅 화면에는 이 줄이 없어서 지금 일하는 중인지 알 수 없었다. 화면에 이미 떠 있는
+ * 것을 그대로 비춰 주면 남는 시간·토큰까지 똑같이 보인다. (읽기만 한다)
+ */
+function agentWorkingLine(leaf) {
+  if (!leaf || !leaf.term || leaf.mode !== 'terminal') return '';
+  try {
+    const lines = bottomNonEmptyLines(leaf, 15);
+    const hit = lines.find(isAgentWorkingLine);
+    return hit ? hit.trim() : '';
+  } catch (e) {
+    return '';
+  }
+}
+
 /** 지금 tmux 에서 보이는 창의 이름표 (tmux 밖이면 '#direct') */
 function visiblePaneId(leaf) {
   const panes = (leaf.probe && leaf.probe.panes) || [];
@@ -3103,6 +3122,7 @@ function toggleClaudeChat(leaf) {
         if (leaf.sessionId && leaf.status === 'ready') api.ssh.write(leaf.sessionId, text);
       },
       isBusy: () => Boolean(leaf.busy),
+      workingLine: () => agentWorkingLine(leaf),
       isWaiting: () => Object.values(leaf.hookByPane || {}).includes('alert') || Boolean(leaf.alert),
       cwd: () => (leaf.probe && leaf.probe.cwd) || '',
       // 지금 tmux 에서 보고 있는 창의 기록을 쓴다 (창을 바꾸면 채팅도 따라간다)

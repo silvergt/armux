@@ -4171,3 +4171,53 @@ html:not(.ui-light) .ccv-user .ccv-blocks { background: #1d2c40; }
 }
 .ccv-more:hover { color: var(--fg); border-color: var(--accent); }
 .ccv-more.hidden { display: none; }
+
+/* 채팅: 지금 Claude 가 일하는 중이라는 줄 (터미널의 상태줄을 그대로 비춘다) */
+.ccv-work {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--chrome-2);
+  font-size: 12px;
+  color: var(--fg);
+  flex: none;
+}
+.ccv-work.hidden { display: none; }
+.ccv-work-dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #d8a657;
+  box-shadow: 0 0 0 0 rgba(216, 166, 87, 0.6);
+  animation: ccv-pulse 1.4s ease-out infinite;
+}
+@keyframes ccv-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(216, 166, 87, 0.55); opacity: 1; }
+  70% { box-shadow: 0 0 0 7px rgba(216, 166, 87, 0); opacity: 0.75; }
+  100% { box-shadow: 0 0 0 0 rgba(216, 166, 87, 0); opacity: 1; }
+}
+.ccv-work-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: #d8a657;
+}
+.ccv-work-stop {
+  flex: none;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+.ccv-work-stop:hover { color: var(--fg); border-color: var(--danger); }

@@ -186,6 +186,27 @@ app.whenReady().then(async () => {
     (await js(`!activeLeaf().chat.el.textContent.includes('리팩터링 해줘')`)) === true,
     await js(`activeLeaf().chat.el.querySelector('.ccv-title').title.split('/').pop()`));
 
+  // 작업 중이면 터미널의 상태줄이 채팅 아래에도 그대로 보여야 한다
+  ok('평소에는 작업 중 줄이 숨어 있다',
+    await js(`activeLeaf().chat.el.querySelector('.ccv-work').classList.contains('hidden')`));
+  await js(`(() => { activeLeaf().term.write('\\r\\n\\u273b Envisioning\\u2026 (30s \\u00b7 \\u2193 2.6k tokens \\u00b7 thinking more)\\r\\n'); return true })()`);
+  await sleep(900);
+  const w = await js(`(() => { const r = activeLeaf().chat.el; const e = r.querySelector('.ccv-work');
+    return { 보임: !e.classList.contains('hidden'), 글: r.querySelector('.ccv-work-text').textContent } })()`);
+  ok('작업 중이면 그 줄이 채팅에도 뜬다', w.보임 && w.글.includes('Envisioning') && w.글.includes('30s'), JSON.stringify(w));
+  ok('남은 정보(토큰 수)도 그대로 보인다', w.글.includes('2.6k tokens'), JSON.stringify(w.글));
+
+  // 중단 버튼
+  const stopFile = path.join(path.dirname(FIXTURE), 'stop.txt');
+  await js('(() => { api.ssh.write(activeLeaf().sessionId, ' + JSON.stringify('cat -v > ' + stopFile + String.fromCharCode(13)) + '); return true })()');
+  await sleep(500);
+  await js(`(() => { activeLeaf().chat.el.querySelector('.ccv-work-stop').click(); return true })()`);
+  await sleep(400);
+  await js(`(() => { api.ssh.write(activeLeaf().sessionId, '\\r\\x04'); return true })()`);
+  await sleep(700);
+  const stopped = fs.existsSync(stopFile) ? fs.readFileSync(stopFile, 'utf8').trim() : '(없음)';
+  ok('중단 버튼이 Esc 를 보낸다', stopped.includes('^['), JSON.stringify(stopped));
+
   // 많은 대화에서도 처음에는 최근 것만 그리고, 위로 올리면 그때 더 불러온다
   {
     const BIG = path.join(path.dirname(FIXTURE), 'big.jsonl');

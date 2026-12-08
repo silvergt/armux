@@ -103,6 +103,25 @@ window.ClaudeChat = (function () {
       mkAsk('Esc 중단', '\x1b', '지금 작업을 끊습니다')
     );
 
+    /* ------------------------------ 작업 중 줄 ----------------------------- */
+    /*
+     * 터미널 아래쪽에 떠 있는 Claude 의 작업 상태줄을 그대로 비춘다.
+     *   "✻ Envisioning… (30s · ↓ 2.6k tokens · thinking more)"
+     * 채팅만 보고 있어도 지금 일하는 중인지, 얼마나 됐는지 바로 알 수 있어야 한다.
+     */
+    const work = document.createElement('div');
+    work.className = 'ccv-work hidden';
+    const workDot = document.createElement('span');
+    workDot.className = 'ccv-work-dot';
+    const workText = document.createElement('span');
+    workText.className = 'ccv-work-text';
+    const workStop = document.createElement('button');
+    workStop.className = 'ccv-work-stop';
+    workStop.textContent = 'Esc 중단';
+    workStop.title = '지금 작업을 끊습니다';
+    workStop.addEventListener('click', () => opts.write('\x1b'));
+    work.append(workDot, workText, workStop);
+
     /* ------------------------------- 입력창 ------------------------------- */
     const foot = document.createElement('div');
     foot.className = 'ccv-foot';
@@ -115,7 +134,7 @@ window.ClaudeChat = (function () {
     send.textContent = '전송';
     foot.append(ta, send);
 
-    root.append(head, log, ask, foot);
+    root.append(head, log, work, ask, foot);
 
     /* ------------------------------- 상태 -------------------------------- */
     let file = null;
@@ -401,6 +420,17 @@ window.ClaudeChat = (function () {
       if (waiting) setState('응답 대기 중', 'wait');
       else if (busy) setState('작업 중…', 'busy');
       else setState('', '');
+      syncWorking(busy);
+    }
+
+    /** 터미널에 떠 있는 작업 상태줄을 그대로 보여 준다 */
+    function syncWorking(busyHint) {
+      const line = (opts.workingLine && opts.workingLine()) || '';
+      const busy = line || busyHint;
+      work.classList.toggle('hidden', !busy);
+      if (!busy) return;
+      // 상태줄이 있으면 그대로(글자·남은 시간·토큰까지), 없으면 훅이 알려 준 "작업 중"
+      workText.textContent = line || '작업 중…';
     }
 
     /* -------------------------------- 보내기 ------------------------------- */
@@ -495,6 +525,8 @@ window.ClaudeChat = (function () {
     }
 
     timer = setInterval(tick, pollEvery);
+    // 상태줄은 터미널 화면에서 바로 읽으므로 서버에 묻지 않는다 — 자주 갱신해도 된다
+    const workTimer = setInterval(() => syncWorking(opts.isBusy && opts.isBusy()), 400);
     tick();
 
     return {
@@ -505,6 +537,7 @@ window.ClaudeChat = (function () {
       dispose: () => {
         dead = true;
         if (timer) clearInterval(timer);
+        clearInterval(workTimer);
         timer = null;
       }
     };
