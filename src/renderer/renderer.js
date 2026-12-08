@@ -726,7 +726,17 @@ function createLeaf(tab, connect, options) {
       const pane = (parts[2] || '').trim() || DIRECT_PANE;
       // 훅이 기록 파일 경로까지 알려 주면 채팅 화면이 그 파일을 바로 읽는다
       const tp = parts.slice(3).join(';').trim();
-      if (tp) leaf.transcriptPath = tp;
+      if (tp) {
+        /*
+         * 기록 파일은 tmux 창마다 다르다. 한 판(SSH 연결) 안에서 창을 여러 개 띄우고
+         * 창마다 claude 를 돌리면, 예전처럼 판 하나에 하나만 들고 있으면 "가장 마지막에
+         * 신호를 보낸 claude" 가 이겨서 엉뚱한 대화가 열렸다.
+         */
+        leaf.transcriptByPane = leaf.transcriptByPane || Object.create(null);
+        leaf.transcriptByPane[pane] = tp;
+        leaf.transcriptPath = tp; // 창을 모를 때의 대비
+        if (leaf.chat) leaf.chat.sync();
+      }
       leaf.hooksActive = true;
       leaf.hookAt = Date.now();
       leaf.hookByPane[pane] = sig;
@@ -3006,6 +3016,33 @@ function applyPaneBody(leaf) {
   syncChatButton(leaf);
 }
 
+/** 지금 tmux 에서 보이는 창의 이름표 (tmux 밖이면 '#direct') */
+function visiblePaneId(leaf) {
+  const panes = (leaf.probe && leaf.probe.panes) || [];
+  const vis = panes.find((p) => p.visible);
+  return (vis && vis.id) || (panes[0] && panes[0].id) || DIRECT_PANE;
+}
+
+/**
+ * 지금 보고 있는 창에서 도는 Claude 의 대화 기록 경로.
+ *
+ * 훅이 창마다 따로 알려 준 것이 있으면 그것을 쓴다. 없으면(훅이 아직 안 깔렸거나
+ * 그 claude 가 훅 설치 전에 떠 있었으면) 비워 두고, 채팅 화면이 작업 폴더로 찾는다.
+ */
+function visibleTranscript(leaf) {
+  const byPane = leaf.transcriptByPane;
+  if (byPane) {
+    const id = visiblePaneId(leaf);
+    if (byPane[id]) return byPane[id];
+    // 창이 하나뿐이면 그 하나를 쓴다 (tmux 밖·단일 창)
+    const all = Object.values(byPane);
+    if (all.length === 1) return all[0];
+    // 창이 여럿인데 지금 창의 것을 모르면, 작업 폴더로 찾게 비워 둔다
+    return '';
+  }
+  return leaf.transcriptPath || '';
+}
+
 /*
  * 이 판에서 Claude Code 가 돌고 있는가 (머리줄의 "채팅" 버튼을 보일지)
  *   - 훅이 한 번이라도 온 판 (가장 확실하다)
@@ -3031,7 +3068,12 @@ function syncChatButton(leaf) {
   b.classList.toggle('hidden', !paneHasClaude(leaf));
   const label = b.querySelector('.pt-label');
   if (label) label.textContent = leaf.chatOpen ? '터미널' : '채팅';
-  b.title = leaf.chatOpen ? '터미널 화면으로' : 'Claude 를 채팅 화면으로 보기';
+  const ico = b.querySelector('.pt-ico');
+  if (ico) ico.outerHTML = paneIcon(leaf.chatOpen ? 'term' : 'chat');
+  b.title = leaf.chatOpen
+    ? '터미널 화면으로 (Claude 는 계속 돕니다)'
+    : 'Claude 를 채팅 화면으로 보기';
+  b.classList.toggle('on', Boolean(leaf.chatOpen));
 }
 
 /**
@@ -3063,7 +3105,9 @@ function toggleClaudeChat(leaf) {
       isBusy: () => Boolean(leaf.busy),
       isWaiting: () => Object.values(leaf.hookByPane || {}).includes('alert') || Boolean(leaf.alert),
       cwd: () => (leaf.probe && leaf.probe.cwd) || '',
-      transcript: () => leaf.transcriptPath || '',
+      // 지금 tmux 에서 보고 있는 창의 기록을 쓴다 (창을 바꾸면 채팅도 따라간다)
+      transcript: () => visibleTranscript(leaf),
+      paneKey: () => visiblePaneId(leaf),
       onBackToTerminal: () => toggleClaudeChat(leaf)
     });
     body.appendChild(leaf.chat.el);
@@ -5648,6 +5692,11 @@ function paneIcon(name) {
       '<path d="M2.2 8h11.6"/>',
     swap: '<path d="M2.6 5.6h9.2"/><path d="M9.6 3.2l2.4 2.4-2.4 2.4"/>' +
       '<path d="M13.4 10.4H4.2"/><path d="M6.4 8l-2.4 2.4L6.4 12.8"/>',
+    // 말풍선 — "채팅으로 보기"
+    chat: '<path d="M13.4 9.2a1.6 1.6 0 0 1-1.6 1.6H5.6L2.6 13.4V4.4a1.6 1.6 0 0 1 1.6-1.6h7.6a1.6 1.6 0 0 1 1.6 1.6z"/>' +
+      '<path d="M5.6 6.2h4.8"/><path d="M5.6 8.4h3"/>',
+    // 터미널 창 — "터미널로 돌아가기"
+    term: box + '<path d="M4.6 6.4 6.6 8l-2 1.6"/><path d="M8.4 9.8h3"/>',
     close: '<path d="M4.2 4.2l7.6 7.6"/><path d="M11.8 4.2l-7.6 7.6"/>'
   };
   return open + (paths[name] || '') + '</svg>';
@@ -5756,11 +5805,11 @@ function renderPaneHeader(leaf) {
    * 누르면 같은 판에서 터미널 대신 채팅 화면을 보여 준다(서버의 claude 는 그대로 돈다).
    */
   const chatBtn = mk(
-    'swap',
+    leaf.chatOpen ? 'term' : 'chat',
     leaf.chatOpen ? '터미널' : '채팅',
-    leaf.chatOpen ? '터미널 화면으로' : 'Claude 를 채팅 화면으로 보기',
+    leaf.chatOpen ? '터미널 화면으로 (Claude 는 계속 돕니다)' : 'Claude 를 채팅 화면으로 보기',
     () => toggleClaudeChat(leaf),
-    'wide'
+    'wide pt-chat'
   );
   chatBtn.classList.toggle('hidden', !paneHasClaude(leaf));
   leaf._chatBtn = chatBtn;

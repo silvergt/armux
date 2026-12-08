@@ -49,14 +49,20 @@ app.whenReady().then(async () => {
   await sleep(1700);
   const win = BrowserWindow.getAllWindows()[0];
   win.setSize(1200, 760);
-  const js = (c) => win.webContents.executeJavaScript(c, true);
+  const js = (c) =>
+    win.webContents.executeJavaScript(c, true).catch((e) => {
+      console.log('[스크립트 오류]', String((e && e.message) || e).slice(0, 120), '||', c.replace(/\s+/g, ' ').slice(0, 120));
+      return null;
+    });
   await js('createLocalGroup(); true');
   await sleep(1700);
 
   // 이 판에서 Claude 가 도는 것처럼 보이게 하고(훅 신호와 같은 효과), 기록 파일을 지정한다
   await js(`(() => { const l = activeLeaf();
-    l.hooksActive = true; l.transcriptPath = ${JSON.stringify(FIXTURE)};
-    l.hookByPane = { '%1': 'idle' }; renderPaneHeader && 0; render(); return true })()`);
+    l.hooksActive = true;
+    l.transcriptByPane = { '%1': ${JSON.stringify(FIXTURE)} };  // 훅이 창별로 알려 준 기록
+    l.probe = { panes: [{ id: '%1', visible: true, cmd: 'claude' }] };
+    l.hookByPane = { '%1': 'idle' }; render(); return true })()`);
   await sleep(400);
 
   ok('Claude 가 도는 판으로 인식한다', await js('paneHasClaude(activeLeaf())'));
@@ -135,6 +141,50 @@ app.whenReady().then(async () => {
   const after = await js(`activeLeaf().chat.el.querySelectorAll('.ccv-msg').length`);
   ok('기록에 새 메시지가 붙으면 화면에도 나타난다', after === before + 1 &&
     (await js(`activeLeaf().chat.el.textContent.includes('새로 붙은 답변입니다')`)), `${before} → ${after}`);
+
+  // tmux 단축키(Ctrl+B 등)는 채팅 화면에서도 터미널로 흘러가야 한다
+  const keyFile2 = path.join(path.dirname(FIXTURE), 'tmuxkey.txt');
+  const catCmd = 'cat -v > ' + keyFile2 + String.fromCharCode(13);
+  await js('(() => { api.ssh.write(activeLeaf().sessionId, ' + JSON.stringify(catCmd) + '); return true })()');
+  await sleep(500);
+  await js(`(() => { const ta = activeLeaf().chat.el.querySelector('.ccv-input'); ta.focus();
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true, cancelable: true }));
+    return true })()`);
+  await sleep(250);
+  await js(`(() => { const ta = activeLeaf().chat.el.querySelector('.ccv-input');
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true, cancelable: true }));
+    return true })()`);
+  await sleep(400);
+  await js(`(() => { api.ssh.write(activeLeaf().sessionId, '\\r\\x04'); return true })()`);
+  await sleep(700);
+  const tk = fs.existsSync(keyFile2) ? fs.readFileSync(keyFile2, 'utf8').trim() : '(없음)';
+  ok('Ctrl+B 와 그다음 키가 터미널(tmux)로 간다', tk.includes('^B') && tk.includes('s'), JSON.stringify(tk));
+  ok('그 키들은 입력창에 적히지 않는다', (await js(`activeLeaf().chat.el.querySelector('.ccv-input').value`)) === '');
+
+  // 표와 색(마크다운)이 제대로 그려지는가
+  fs.appendFileSync(FIXTURE, JSON.stringify({ type: 'assistant', uuid: `tbl-${Date.now()}`,
+    message: { role: 'assistant', content: [{ type: 'text', text: '| 항목 | 값 |\n|---|---|\n| 수익률 | 12% |\n\n`인라인코드` 와 **굵게**' }] } }) + '\n');
+  await sleep(2500);
+  const md = await js(`(() => { const r = activeLeaf().chat.el;
+    return { 표: r.querySelectorAll('table.md-table').length, 셀: r.querySelectorAll('table.md-table td').length,
+             인라인: r.querySelectorAll('.ccv-md code').length, 굵게: r.querySelectorAll('.ccv-md strong').length,
+             색있는코드: r.querySelectorAll('.ccv-md .hljs span').length } })()`);
+  ok('표가 표로 그려진다', md.표 >= 1 && md.셀 >= 2, JSON.stringify(md));
+  ok('굵게·인라인코드가 살아 있다', md.굵게 >= 1 && md.인라인 >= 1, JSON.stringify(md));
+  ok('코드블록에 색이 들어간다', md.색있는코드 >= 1, `색 조각 ${md.색있는코드}개`);
+
+  // tmux 창을 바꾸면 그 창의 claude 로 따라간다
+  const OTHER = path.join(path.dirname(FIXTURE), 'other.jsonl');
+  fs.writeFileSync(OTHER, JSON.stringify({ type: 'user', uuid: 'o1', message: { role: 'user', content: '다른 창의 대화입니다' } }) + '\n');
+  await js(`(() => { const l = activeLeaf();
+    l.transcriptByPane['%2'] = ${JSON.stringify(OTHER)};
+    l.probe = { panes: [{ id: '%1', visible: false, cmd: 'claude' }, { id: '%2', visible: true, cmd: 'claude' }] };
+    return true })()`);
+  await sleep(3000);
+  ok('tmux 창을 바꾸면 그 창의 대화로 바뀐다',
+    (await js(`activeLeaf().chat.el.textContent.includes('다른 창의 대화입니다')`)) === true &&
+    (await js(`!activeLeaf().chat.el.textContent.includes('리팩터링 해줘')`)) === true,
+    await js(`activeLeaf().chat.el.querySelector('.ccv-title').title.split('/').pop()`));
 
   // 터미널로 돌아가기
   await js(`(() => { const r = activeLeaf().chat.el; [...r.querySelectorAll('.ccv-hbtn')].find(b => b.textContent === '터미널').click(); return true })()`);

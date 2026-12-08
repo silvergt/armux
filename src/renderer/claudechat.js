@@ -115,6 +115,7 @@ window.ClaudeChat = (function () {
     /* ------------------------------- 상태 -------------------------------- */
     let file = null;
     let offset = -1;
+    let paneKey = null; // 지금 보고 있는 tmux 창 (바뀌면 기록도 갈아탄다)
     let timer = null;
     let dead = false;
     let showThinking = false;
@@ -155,8 +156,10 @@ window.ClaudeChat = (function () {
     function blockEl(b) {
       if (b.t === 'text') {
         const d = document.createElement('div');
-        d.className = 'ccv-md';
-        d.innerHTML = window.Markdown ? window.Markdown.render(b.text) : esc(b.text);
+        // ac-md 를 같이 쓴다 — 표·코드블록·링크 스타일이 이미 거기에 맞춰져 있다
+        d.className = 'ac-md ccv-md';
+        if (window.Markdown) window.Markdown.into(d, b.text); // 링크·복사 버튼까지 묶어 준다
+        else d.textContent = b.text;
         return d;
       }
       if (b.t === 'thinking') {
@@ -248,13 +251,45 @@ window.ClaudeChat = (function () {
 
     /* ------------------------------- 불러오기 ------------------------------ */
 
+    let switchedByUser = false;
+
+    /** 다른 대화 기록으로 갈아탄다 (tmux 창을 바꿨거나 claude 를 다시 켠 경우) */
+    function switchTo(next) {
+      file = next;
+      offset = -1;
+      items = [];
+      seen.clear();
+      pendingThinking.length = 0;
+      lastRole = null;
+      log.innerHTML = '';
+      log.appendChild(empty);
+      empty.textContent = '대화를 불러오는 중…';
+      title.title = next;
+    }
+
     async function tick() {
       if (dead) return;
       const sid = opts.sessionId();
       if (!sid) return;
       try {
+        /*
+         * tmux 창을 바꿨으면 그 창의 claude 로 갈아탄다.
+         * (한 연결 안에서 창마다 claude 를 돌리는 경우 — 보고 있는 것과 채팅이 달라지면 안 된다)
+         */
+        const key = opts.paneKey ? opts.paneKey() : null;
+        const hookedNow = (opts.transcript && opts.transcript()) || '';
+        if (key && paneKey && key !== paneKey) {
+          paneKey = key;
+          if (hookedNow && hookedNow !== file) switchTo(hookedNow);
+        } else if (!paneKey) {
+          paneKey = key;
+        } else if (hookedNow && file && hookedNow !== file && !switchedByUser) {
+          // 같은 창인데 기록이 바뀌었다 = claude 를 다시 켰다
+          switchTo(hookedNow);
+        }
+
         if (!file) {
-          const hooked = opts.transcript && opts.transcript();
+          const hooked = hookedNow;
           if (hooked) file = hooked;
           else {
             const found = await api.claudechat.find({ sessionId: sid, cwd: opts.cwd ? opts.cwd() : '' });
@@ -307,6 +342,49 @@ window.ClaudeChat = (function () {
       else opts.write(`${text}\r`);
     }
     send.addEventListener('click', sendText);
+
+    /*
+     * tmux 단축키(Ctrl+B 등)는 채팅 화면에서도 그대로 통해야 한다.
+     *
+     * 채팅은 터미널 위에 덮인 화면일 뿐, 그 아래 tmux 는 살아 있다. 그래서 Ctrl+<글자>
+     * 는 입력창에 적지 않고 터미널로 그대로 보낸다. tmux 는 "앞키 → 다음 키" 두 번에
+     * 나눠 받으므로, 앞키를 보낸 뒤 3초 동안은 다음 키 하나도 터미널로 넘긴다
+     * (Ctrl+B 다음의 s · c · % 같은 것들).
+     */
+    let prefixUntil = 0;
+    const CTRL_WORD = /^[a-zA-Z[\]\\^_]$/;
+    ta.addEventListener('keydown', (e) => {
+      const now = Date.now();
+      // 앞키를 막 눌렀으면 다음 키 하나는 tmux 몫이다
+      if (now < prefixUntil && !e.metaKey && !e.altKey) {
+        if (e.key === 'Shift' || e.key === 'Control') return;
+        prefixUntil = 0;
+        if (e.key.length === 1 || ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+          e.preventDefault();
+          e.stopPropagation();
+          const seq =
+            e.key === 'ArrowLeft' ? '\x1b[D' : e.key === 'ArrowRight' ? '\x1b[C'
+            : e.key === 'ArrowUp' ? '\x1b[A' : e.key === 'ArrowDown' ? '\x1b[B' : e.key;
+          opts.write(seq);
+          setState('tmux 로 보냈습니다', '');
+          setTimeout(updateState, 1200);
+          return;
+        }
+      }
+      // Ctrl+<글자> 는 터미널(tmux)로. 단, 글자 편집에 쓰는 몇 가지는 그대로 둔다.
+      if (e.ctrlKey && !e.metaKey && !e.altKey && CTRL_WORD.test(e.key)) {
+        const keep = ['a', 'c', 'v', 'x', 'z', 'y'];
+        if (keep.includes(e.key.toLowerCase()) && !e.shiftKey && window.getSelection && String(window.getSelection())) return;
+        if (['c', 'v', 'x', 'z', 'y'].includes(e.key.toLowerCase()) && ta.selectionStart !== ta.selectionEnd) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const code = e.key.toLowerCase().charCodeAt(0) - 96; // a→1 … z→26
+        opts.write(String.fromCharCode(code > 0 && code < 27 ? code : e.key.charCodeAt(0) & 31));
+        prefixUntil = Date.now() + 3000; // tmux 앞키일 수 있다 — 다음 키도 넘긴다
+        setState('tmux 키 전달 중…', '');
+        setTimeout(updateState, 1500);
+      }
+    }, true);
     ta.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
