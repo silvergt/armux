@@ -19,6 +19,7 @@ const portforward = require('./portforward');
 const dropfiles = require('./dropfiles');
 const codexinfo = require('./codexinfo');
 const codexhooks = require('./codexhooks');
+const claudechat = require('./claudechat');
 
 /*
  * 마지막 방어막.
@@ -775,6 +776,12 @@ setInterval(() => {
   }
 }, 2000);
 ipcMain.handle('perf:main', () => perfSamples);
+
+/* ------------------------- Claude 채팅 보기(기록 읽기) ------------------------- */
+
+// 터미널에서 도는 Claude 의 대화 기록을 찾아서 / 새로 붙은 만큼 읽어 온다
+ipcMain.handle('claudechat:find', (e, { sessionId, cwd }) => claudechat.find(sessionId, cwd));
+ipcMain.handle('claudechat:read', (e, { sessionId, file, offset }) => claudechat.read(sessionId, file, offset));
 
 /* ------------------------------ HTML 웹으로 보기 ------------------------------ */
 

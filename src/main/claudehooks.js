@@ -50,6 +50,16 @@ function notifyScript() {
 S="$1"
 [ -n "$S" ] || exit 0
 
+# Claude 는 훅을 부를 때 표준입력으로 JSON 을 준다. 그 안에 이 세션의 대화 기록
+# 파일 경로가 들어 있다 — armux 의 "채팅 보기" 가 그 파일을 읽어 화면을 그린다.
+# 읽기만 하며, 못 읽어도 상태 알림은 그대로 동작한다.
+TP=""
+if [ ! -t 0 ]; then
+  IN=$(cat 2>/dev/null)
+  TP=$(printf '%s' "$IN" | sed -n 's/.*"transcript_path"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' | head -1)
+  case "$TP" in *";"*) TP="" ;; esac   # 구분자와 겹치면 보내지 않는다
+fi
+
 find_tty() {
   P="$PPID"
   i=0
@@ -90,9 +100,9 @@ if [ -n "$TMUX" ]; then
   fi
   # 래핑 안에서는 ESC 를 두 번 써야 tmux 가 한 번 벗겨서 바깥으로 내보낸다.
   # 상태 뒤에 pane 이름표($TMUX_PANE, 예: %3)를 붙인다 — 창마다 상태를 따로 들기 위해.
-  printf '\\033Ptmux;\\033\\033]${OSC};${MARKER};%s;%s\\007\\033\\\\' "$S" "$TMUX_PANE" > "$T" 2>/dev/null
+  printf '\\033Ptmux;\\033\\033]${OSC};${MARKER};%s;%s;%s\\007\\033\\\\' "$S" "$TMUX_PANE" "$TP" > "$T" 2>/dev/null
 else
-  printf '\\033]${OSC};${MARKER};%s;\\007' "$S" > "$T" 2>/dev/null
+  printf '\\033]${OSC};${MARKER};%s;;%s\\007' "$S" "$TP" > "$T" 2>/dev/null
 fi
 exit 0
 `;

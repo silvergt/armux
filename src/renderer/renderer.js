@@ -724,6 +724,9 @@ function createLeaf(tab, connect, options) {
       if (sig !== 'busy' && sig !== 'idle' && sig !== 'alert') return true;
       // 이름표가 없으면(tmux 밖이거나 옛 버전 notify.sh) 하나뿐인 창으로 본다
       const pane = (parts[2] || '').trim() || DIRECT_PANE;
+      // 훅이 기록 파일 경로까지 알려 주면 채팅 화면이 그 파일을 바로 읽는다
+      const tp = parts.slice(3).join(';').trim();
+      if (tp) leaf.transcriptPath = tp;
       leaf.hooksActive = true;
       leaf.hookAt = Date.now();
       leaf.hookByPane[pane] = sig;
@@ -752,6 +755,7 @@ function createLeaf(tab, connect, options) {
       leaf.wasThinking = sig === 'busy';
       leaf.thinkSeenAt = sig === 'busy' ? Date.now() : 0;
       evaluatePanes(leaf); // 관찰기 다음 틱을 기다리지 않고 곧바로 반영
+      if (leaf.chat) leaf.chat.sync(); // 채팅 화면의 "작업 중 / 응답 대기" 표시
       scheduleRender();
       return true;
     });
@@ -1079,6 +1083,7 @@ function disposeLeaf(leaf) {
   }
   if (leaf.file) { try { leaf.file.dispose(); } catch (e) {} leaf.file = null; }
   if (leaf.web) { try { leaf.web.dispose(); } catch (e) {} leaf.web = null; }
+  if (leaf.chat) { try { leaf.chat.dispose(); } catch (e) {} leaf.chat = null; }
   if (leaf.notes) { try { leaf.notes.dispose(); } catch (e) {} leaf.notes = null; }
   if (leaf.aichat) { try { leaf.aichat.dispose(); } catch (e) {} leaf.aichat = null; }
   if (leaf.explorer) { try { leaf.explorer.dispose(); } catch (e) {} leaf.explorer = null; }
@@ -2996,6 +3001,80 @@ function applyPaneBody(leaf) {
   if (leaf.notes) leaf.notes.el.classList.toggle('hidden', leaf.mode !== 'notes');
   if (leaf.aichat) leaf.aichat.el.classList.toggle('hidden', leaf.mode !== 'ai');
   if (leaf.explorer) leaf.explorer.el.classList.toggle('hidden', leaf.mode !== 'explorer');
+  if (leaf.chat) leaf.chat.el.classList.toggle('hidden', leaf.mode !== 'terminal' || !leaf.chatOpen);
+  if (termHost && leaf.mode === 'terminal' && leaf.chatOpen) termHost.classList.add('hidden');
+  syncChatButton(leaf);
+}
+
+/*
+ * 이 판에서 Claude Code 가 돌고 있는가 (머리줄의 "채팅" 버튼을 보일지)
+ *   - 훅이 한 번이라도 온 판 (가장 확실하다)
+ *   - 관찰기가 claude 를 본 판
+ *   - 화면에 작업 상태줄이 보이는 판
+ */
+function paneHasClaude(leaf) {
+  if (!leaf || leaf.mode !== 'terminal' || leaf.status !== 'ready') return false;
+  if (leaf.chatOpen) return true;
+  if (leaf.hooksActive) return true;
+  if (leaf.screenBusyAt && Date.now() - leaf.screenBusyAt < 60000) return true;
+  const panes = (leaf.probe && leaf.probe.panes) || [];
+  return panes.some((p) => {
+    const names = [p.cmd, ...(Array.isArray(p.chain) ? p.chain : [])].map((x) => baseName(String(x || '')));
+    return names.some((n) => CMD_AGENT.has(n));
+  });
+}
+
+/** 판 머리줄의 "채팅" 버튼을 지금 상태에 맞춘다 */
+function syncChatButton(leaf) {
+  const b = leaf && leaf._chatBtn;
+  if (!b) return;
+  b.classList.toggle('hidden', !paneHasClaude(leaf));
+  const label = b.querySelector('.pt-label');
+  if (label) label.textContent = leaf.chatOpen ? '터미널' : '채팅';
+  b.title = leaf.chatOpen ? '터미널 화면으로' : 'Claude 를 채팅 화면으로 보기';
+}
+
+/**
+ * 채팅 화면 ↔ 터미널 화면 전환.
+ *
+ * 터미널을 끄지 않는다 — 가려 두기만 한다. 채팅에서 보낸 말은 그 터미널로
+ * 그대로 들어가므로, 돌아오면 터미널에도 같은 대화가 남아 있다.
+ */
+function toggleClaudeChat(leaf) {
+  if (!leaf || leaf.mode !== 'terminal') return;
+  if (leaf.chatOpen) {
+    leaf.chatOpen = false;
+    if (leaf.chat) leaf.chat.el.classList.add('hidden');
+    const host = leaf.el.querySelector('.pane-term');
+    if (host) host.classList.remove('hidden');
+    syncChatButton(leaf);
+    fitLeaf(leaf);
+    leaf.term.focus();
+    return;
+  }
+
+  if (!leaf.chat) {
+    const body = leaf.el.querySelector('.pane-body');
+    leaf.chat = window.ClaudeChat.create({
+      sessionId: () => leaf.sessionId,
+      write: (text) => {
+        if (leaf.sessionId && leaf.status === 'ready') api.ssh.write(leaf.sessionId, text);
+      },
+      isBusy: () => Boolean(leaf.busy),
+      isWaiting: () => Object.values(leaf.hookByPane || {}).includes('alert') || Boolean(leaf.alert),
+      cwd: () => (leaf.probe && leaf.probe.cwd) || '',
+      transcript: () => leaf.transcriptPath || '',
+      onBackToTerminal: () => toggleClaudeChat(leaf)
+    });
+    body.appendChild(leaf.chat.el);
+  }
+  leaf.chatOpen = true;
+  leaf.chat.el.classList.remove('hidden');
+  const host = leaf.el.querySelector('.pane-term');
+  if (host) host.classList.add('hidden');
+  syncChatButton(leaf);
+  leaf.chat.refresh();
+  leaf.chat.focus();
 }
 
 /** 📁 탭 선택 (고정 상태면 왼쪽 패널에 포커스만 준다) */
@@ -5672,7 +5751,22 @@ function renderPaneHeader(leaf) {
     return b;
   };
 
+  /*
+   * Claude 가 도는 판에서만 보이는 "채팅" 버튼.
+   * 누르면 같은 판에서 터미널 대신 채팅 화면을 보여 준다(서버의 claude 는 그대로 돈다).
+   */
+  const chatBtn = mk(
+    'swap',
+    leaf.chatOpen ? '터미널' : '채팅',
+    leaf.chatOpen ? '터미널 화면으로' : 'Claude 를 채팅 화면으로 보기',
+    () => toggleClaudeChat(leaf),
+    'wide'
+  );
+  chatBtn.classList.toggle('hidden', !paneHasClaude(leaf));
+  leaf._chatBtn = chatBtn;
+
   tools.append(
+    chatBtn,
     mk('popout', '', '이 판을 새 서브탭으로 열기', () => popOutLeaf(leaf)),
     mk('split-v', '', `좌우로 분할 (${isMacPlatform ? '⌘D' : 'Ctrl+Shift+D'})`, () => {
       focusLeaf(leaf);

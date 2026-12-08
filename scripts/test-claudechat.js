@@ -1,0 +1,148 @@
+/*
+ * "Claude 를 채팅 화면으로 보기" 검사.
+ *
+ *   xvfb-run -a ./node_modules/.bin/electron --no-sandbox --disable-gpu scripts/test-claudechat.js
+ *
+ * 터미널에서 도는 Claude Code 는 그대로 두고, 보는 방식만 채팅으로 바꾸는 기능이다.
+ *   읽기 — Claude 가 남기는 대화 기록(jsonl)을 읽어 말풍선·도구 호출로 그린다
+ *   쓰기 — 입력창에 쓴 글을 그 판의 터미널로 넣는다(사람이 친 것과 똑같이)
+ * 그래서 "그려지는가" 와 "터미널로 제대로 들어가는가" 를 함께 본다.
+ */
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const { app, BrowserWindow, dialog } = require('electron');
+
+app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'armux-ccv-')));
+dialog.showMessageBox = async () => ({ response: 1 });
+require(path.join(__dirname, '..', 'src', 'main', 'main.js'));
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let bad = 0;
+const ok = (name, pass, note) => {
+  if (!pass) bad++;
+  console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${note !== undefined ? '   [' + note + ']' : ''}`);
+};
+const FIXTURE = path.join(os.tmpdir(), `armux-cc-${process.pid}`, 'session.jsonl');
+
+/** 실제 기록 파일과 같은 모양의 검사용 대화 */
+function writeFixture() {
+  fs.mkdirSync(path.dirname(FIXTURE), { recursive: true });
+  const row = (type, role, content, uuid) =>
+    JSON.stringify({ type, uuid, sessionId: 's1', timestamp: new Date().toISOString(), message: { role, content } });
+  fs.writeFileSync(
+    FIXTURE,
+    [
+      row('user', 'user', '리팩터링 해줘', 'u1'),
+      row('assistant', 'assistant', [{ type: 'thinking', thinking: '먼저 파일을 봐야겠다', signature: 'x' }], 'a1'),
+      row('assistant', 'assistant', [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'ls -la /etc | head -3', description: '목록' } }], 'a2'),
+      row('user', 'user', [{ type: 'tool_result', tool_use_id: 't1', content: 'total 608', is_error: false }], 'u2'),
+      row('assistant', 'assistant', [{ type: 'text', text: '정리했습니다.\n\n```python\nprint("안녕")\n```\n\n- 첫째\n- 둘째' }], 'a3'),
+      row('assistant', 'assistant', [{ type: 'tool_use', id: 't2', name: 'Edit', input: { file_path: '/root/app.py', old_string: 'a', new_string: 'b' } }], 'a4'),
+      row('user', 'user', [{ type: 'tool_result', tool_use_id: 't2', content: '권한이 없습니다', is_error: true }], 'u3')
+    ].join('\n') + '\n'
+  );
+}
+writeFixture();
+
+app.whenReady().then(async () => {
+  await sleep(1700);
+  const win = BrowserWindow.getAllWindows()[0];
+  win.setSize(1200, 760);
+  const js = (c) => win.webContents.executeJavaScript(c, true);
+  await js('createLocalGroup(); true');
+  await sleep(1700);
+
+  // 이 판에서 Claude 가 도는 것처럼 보이게 하고(훅 신호와 같은 효과), 기록 파일을 지정한다
+  await js(`(() => { const l = activeLeaf();
+    l.hooksActive = true; l.transcriptPath = ${JSON.stringify(FIXTURE)};
+    l.hookByPane = { '%1': 'idle' }; renderPaneHeader && 0; render(); return true })()`);
+  await sleep(400);
+
+  ok('Claude 가 도는 판으로 인식한다', await js('paneHasClaude(activeLeaf())'));
+  ok('머리줄에 "채팅" 버튼이 보인다',
+    await js(`(() => { const b = activeLeaf()._chatBtn; return !!b && !b.classList.contains('hidden') && b.textContent.includes('채팅') })()`));
+
+  // 채팅 화면 열기
+  await js('toggleClaudeChat(activeLeaf()); true');
+  await sleep(2200);
+
+  const view = await js(`(() => { const l = activeLeaf(); const r = l.chat && l.chat.el; if (!r) return { none: true };
+    return {
+      보임: !r.classList.contains('hidden'),
+      터미널숨김: l.el.querySelector('.pane-term').classList.contains('hidden'),
+      말풍선: r.querySelectorAll('.ccv-msg').length,
+      도구: r.querySelectorAll('.ccv-tool').length,
+      결과: r.querySelectorAll('.ccv-result').length,
+      오류결과: r.querySelectorAll('.ccv-result.ccv-err').length,
+      생각: r.querySelectorAll('.ccv-think').length,
+      코드블록: r.querySelectorAll('.ccv-md pre, .ccv-md code').length,
+      글: r.textContent.includes('리팩터링 해줘') && r.textContent.includes('정리했습니다')
+    } })()`);
+  ok('채팅 화면이 열리고 터미널은 가려진다', view.보임 && view.터미널숨김, JSON.stringify(view));
+  ok('대화가 말풍선으로 그려진다', view.말풍선 >= 3 && view.글, `말풍선 ${view.말풍선}개`);
+  ok('도구 호출과 결과가 따로 그려진다', view.도구 === 2 && view.결과 === 2, `도구 ${view.도구} · 결과 ${view.결과}`);
+  ok('오류 결과는 따로 표시된다', view.오류결과 === 1, `오류 ${view.오류결과}개`);
+  ok('마크다운(코드블록)이 렌더링된다', view.코드블록 >= 1, `코드 요소 ${view.코드블록}개`);
+
+  // 생각은 기본으로 감추고, 버튼으로 켠다
+  const thinkShown = await js(`(() => { const t = activeLeaf().chat.el.querySelector('.ccv-think');
+    return t ? getComputedStyle(t).display !== 'none' : false })()`);
+  ok('생각은 기본으로 보이지 않는다', thinkShown === false, thinkShown ? '보임' : '안 보임');
+  await js(`(() => { const r = activeLeaf().chat.el; [...r.querySelectorAll('.ccv-hbtn')].find(b => b.textContent === '생각 보기').click(); return true })()`);
+  await sleep(200);
+  ok('"생각 보기" 를 누르면 보인다',
+    (await js(`(() => { const t = activeLeaf().chat.el.querySelector('.ccv-think'); return getComputedStyle(t).display !== 'none' })()`)) === true);
+
+  // 도구 호출 펼치기
+  await js(`(() => { activeLeaf().chat.el.querySelector('.ccv-tool-line').click(); return true })()`);
+  await sleep(200);
+  ok('도구 호출을 눌러 펼칠 수 있다',
+    (await js(`!activeLeaf().chat.el.querySelector('.ccv-tool-body').classList.contains('hidden')`)) === true);
+
+  // 입력 → 터미널로 들어가는가 (셸에 실제로 도착하는지 본다)
+  await js(`(() => { api.ssh.write(activeLeaf().sessionId, 'cat > ${path.dirname(FIXTURE)}/typed.txt\\r'); return true })()`);
+  await sleep(600);
+  await js(`(() => { const r = activeLeaf().chat.el; const ta = r.querySelector('.ccv-input');
+    ta.value = '안녕 클로드'; r.querySelector('.ccv-send').click(); return true })()`);
+  await sleep(800);
+  await js(`(() => { api.ssh.write(activeLeaf().sessionId, '\\x04'); return true })()`); // EOF
+  await sleep(600);
+  const typedFile = path.join(path.dirname(FIXTURE), 'typed.txt');
+  const typed = fs.existsSync(typedFile) ? fs.readFileSync(typedFile, 'utf8').trim() : '(없음)';
+  ok('입력창에 쓴 글이 터미널로 들어간다', typed === '안녕 클로드', JSON.stringify(typed));
+  ok('보낸 뒤 입력창은 비워진다', (await js(`activeLeaf().chat.el.querySelector('.ccv-input').value`)) === '');
+
+  // 승인 버튼: 기다리는 중일 때만 보이고, 누르면 그 키가 터미널로 간다
+  ok('평소에는 승인 줄이 숨어 있다', await js(`activeLeaf().chat.el.querySelector('.ccv-ask').classList.contains('hidden')`));
+  await js(`(() => { const l = activeLeaf(); l.hookByPane['%1'] = 'alert'; l.chat.sync(); return true })()`);
+  await sleep(200);
+  ok('응답을 기다리면 승인 버튼이 나온다', !(await js(`activeLeaf().chat.el.querySelector('.ccv-ask').classList.contains('hidden')`)));
+  await js(`(() => { api.ssh.write(activeLeaf().sessionId, 'cat > ${path.dirname(FIXTURE)}/key.txt\\r'); return true })()`);
+  await sleep(500);
+  await js(`(() => { const r = activeLeaf().chat.el; [...r.querySelectorAll('.ccv-askbtn')].find(b => b.textContent.includes('1 예')).click(); return true })()`);
+  await sleep(400);
+  await js(`(() => { api.ssh.write(activeLeaf().sessionId, '\\r\\x04'); return true })()`);
+  await sleep(600);
+  const keyFile = path.join(path.dirname(FIXTURE), 'key.txt');
+  const key = fs.existsSync(keyFile) ? fs.readFileSync(keyFile, 'utf8').trim() : '(없음)';
+  ok('승인 버튼이 그 키를 터미널로 보낸다', key === '1', JSON.stringify(key));
+
+  // 새 메시지가 기록에 붙으면 화면에도 붙는다
+  const before = await js(`activeLeaf().chat.el.querySelectorAll('.ccv-msg').length`);
+  fs.appendFileSync(FIXTURE, JSON.stringify({ type: 'assistant', uuid: `new-${Date.now()}`, message: { role: 'assistant', content: [{ type: 'text', text: '새로 붙은 답변입니다' }] } }) + '\n');
+  await sleep(2500);
+  const after = await js(`activeLeaf().chat.el.querySelectorAll('.ccv-msg').length`);
+  ok('기록에 새 메시지가 붙으면 화면에도 나타난다', after === before + 1 &&
+    (await js(`activeLeaf().chat.el.textContent.includes('새로 붙은 답변입니다')`)), `${before} → ${after}`);
+
+  // 터미널로 돌아가기
+  await js(`(() => { const r = activeLeaf().chat.el; [...r.querySelectorAll('.ccv-hbtn')].find(b => b.textContent === '터미널').click(); return true })()`);
+  await sleep(400);
+  ok('"터미널" 버튼으로 돌아간다',
+    (await js(`(() => { const l = activeLeaf(); return l.chat.el.classList.contains('hidden') && !l.el.querySelector('.pane-term').classList.contains('hidden') })()`)) === true);
+  ok('돌아가면 버튼 글자가 "채팅" 으로 바뀐다', (await js(`activeLeaf()._chatBtn.textContent.includes('채팅')`)) === true);
+
+  console.log(`\n${bad === 0 ? '모두 통과' : bad + ' 건 실패'}`);
+  setTimeout(() => app.exit(bad ? 1 : 0), 200);
+});

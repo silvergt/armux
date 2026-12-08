@@ -29,6 +29,12 @@ contextBridge.exposeInMainWorld('armux', {
     onGlyphsStale: (cb) => ipcRenderer.on('ui:glyphsStale', (e, p) => cb(p))
   },
 
+  /** 터미널에서 도는 Claude 를 채팅 화면으로 보기 */
+  claudechat: {
+    find: (payload) => ipcRenderer.invoke('claudechat:find', payload),
+    read: (payload) => ipcRenderer.invoke('claudechat:read', payload)
+  },
+
   /** HTML 을 쪽으로 보기 (뷰어의 "웹으로 보기") */
   preview: {
     html: (payload) => ipcRenderer.invoke('preview:html', payload)
