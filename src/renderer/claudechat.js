@@ -331,8 +331,9 @@ window.ClaudeChat = (function () {
           else {
             const found = await api.claudechat.find({ sessionId: sid, cwd: opts.cwd ? opts.cwd() : '' });
             if (!found || !found.file) {
-              empty.textContent =
-                'Claude 대화 기록을 찾지 못했습니다. 이 판에서 claude 를 한 번 실행하면 보입니다.';
+              empty.textContent = found && found.error === 'no-node'
+                ? '이 서버에서 node 를 찾지 못해 대화 기록을 읽을 수 없습니다.'
+                : 'Claude 대화 기록을 찾지 못했습니다. 이 판에서 claude 를 한 번 실행하면 보입니다.';
               return;
             }
             file = found.file;
@@ -355,6 +356,24 @@ window.ClaudeChat = (function () {
         if (res && res.error === 'no-file') {
           file = null; // 세션이 바뀌었을 수 있다 — 다음 번에 다시 찾는다
           return;
+        }
+        /*
+         * 못 읽었으면 왜 못 읽었는지 적는다.
+         * 예전에는 조용히 실패해서 "대화를 불러오는 중…" 이 영영 떠 있었다
+         * (서버에 node 가 PATH 에 없는 경우가 대표적이다).
+         */
+        if (res && res.error) {
+          if (!items.length) {
+            empty.textContent =
+              res.error === 'no-node'
+                ? '이 서버에서 node 를 찾지 못했습니다. Claude Code 가 도는 서버라면 보통 있습니다 — 로그인 셸의 PATH 를 확인해 주세요.'
+                : `대화를 읽지 못했습니다 (${res.error}). 잠시 뒤 다시 시도합니다.`;
+          }
+          return;
+        }
+        // 읽긴 했는데 아무것도 없을 때 (이제 막 시작한 세션)
+        if (first && !(res.items || []).length && !items.length) {
+          empty.textContent = '이 대화에는 아직 주고받은 말이 없습니다.';
         }
         if (res && typeof res.nextOffset === 'number') offset = res.nextOffset;
         if (first) {

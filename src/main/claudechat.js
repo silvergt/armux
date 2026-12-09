@@ -17,7 +17,7 @@
  * 그대로 들고 오면 느려진다.
  */
 
-const ssh = require('./ssh');
+const { runRemoteNode } = require('./claudehooks');
 
 const MAX_CHUNK = 2 * 1024 * 1024; // 한 번에 읽을 최대 바이트
 const CUT = 4000; // 도구 입력·결과 한 덩어리 최대 글자
@@ -29,12 +29,13 @@ const CUT = 4000; // 도구 입력·결과 한 덩어리 최대 글자
 function readerScript() {
   return `
 const fs = require('fs');
-// node -e 로 돌리므로 인자는 argv[1] 부터다 (스크립트 경로가 없다)
-const [file, modeArg, posArg, tailArg, maxStr, cutStr] = process.argv.slice(1);
-const mode = modeArg;            // 'tail'(최근 N개) | 'older'(그 앞 N개) | 'follow'(자리 이후 전부)
-const pos = Number(posArg);      // follow: 읽기 시작할 자리 / older: 이 자리 앞을 읽는다
-const tailN = Number(tailArg);   // 가져올 메시지 수
-const MAX = Number(maxStr), CUT = Number(cutStr);
+// 인자는 스크립트 앞머리에 실려 온다 (로그인 셸을 거쳐 실행하므로 argv 를 못 쓴다)
+const A = ARMUX_ARGS;
+const file = A.file;
+const mode = A.mode;             // 'tail'(최근 N개) | 'older'(그 앞 N개) | 'follow'(자리 이후 전부)
+const pos = Number(A.pos);       // follow: 읽기 시작할 자리 / older: 이 자리 앞을 읽는다
+const tailN = Number(A.n);       // 가져올 메시지 수
+const MAX = Number(A.max), CUT = Number(A.cut);
 const WINDOW = 256 * 1024;       // 한 번에 훑을 바이트
 
 let st;
@@ -157,9 +158,6 @@ console.log(JSON.stringify({ items, nextOffset: consumed, size: st.size }));
 `.trim();
 }
 
-/** 셸에 넣어도 안전하게 따옴표로 감싼다 */
-const q = (s) => `'${String(s).split("'").join(`'\\''`)}'`;
-
 /**
  * 기록 파일에서 필요한 만큼만 읽어 간추린다.
  *
@@ -174,19 +172,48 @@ const q = (s) => `'${String(s).split("'").join(`'\\''`)}'`;
  */
 async function read(sessionId, file, opt) {
   const o = opt || {};
-  const mode = o.mode || 'follow';
-  const pos = o.pos == null ? -1 : o.pos;
-  const n = o.n || 20;
-  const cmd =
-    `node -e ${q(readerScript())} ${q(file)} ${q(mode)} ${q(String(pos))} ` +
-    `${q(String(n))} ${q(String(MAX_CHUNK))} ${q(String(CUT))}`;
-  const { stdout } = await ssh.exec(sessionId, cmd, 20000);
-  const text = String(stdout || '');
-  const i = text.indexOf('{');
-  const j = text.lastIndexOf('}');
-  if (i < 0 || j <= i) return { error: 'no-output', items: [] };
+  const args = {
+    file,
+    mode: o.mode || 'follow',
+    pos: o.pos == null ? -1 : o.pos,
+    n: o.n || 20,
+    max: MAX_CHUNK,
+    cut: CUT
+  };
+  return runScript(sessionId, readerScript(), args);
+}
+
+/*
+ * 서버에서 node 스크립트를 돌리고 결과(JSON 한 줄)를 받아온다.
+ *
+ * SSH 의 명령 채널은 로그인 셸이 아니라서, nvm 등으로 깐 node 가 PATH 에 없을 수 있다.
+ * 그러면 아무 말 없이 실패해 채팅이 "대화를 불러오는 중…" 에서 멈춘다. 그래서 훅 설치와
+ * 같은 길(로그인 셸 + 잘 알려진 자리 뒤지기)을 쓰고, 못 찾으면 그 사실을 돌려준다.
+ */
+async function runScript(sessionId, script, args) {
+  // 인자는 스크립트 맨 앞에 상수로 끼워 넣는다 (따옴표 충돌이 없다)
+  const head = `const ARMUX_ARGS = JSON.parse(Buffer.from(${JSON.stringify(
+    Buffer.from(JSON.stringify(args || {}), 'utf8').toString('base64')
+  )}, 'base64').toString('utf8'));`;
+  let out;
   try {
-    return JSON.parse(text.slice(i, j + 1));
+    const res = await runRemoteNode(sessionId, `${head}\n${script}`, 25000);
+    out = String((res && res.stdout) || '');
+  } catch (e) {
+    return { error: 'exec', message: String((e && e.message) || e), items: [] };
+  }
+  const i = out.indexOf('{');
+  const j = out.lastIndexOf('}');
+  /*
+   * "node 를 못 찾았다" 표시는 결과(JSON) 앞에만 올 수 있다.
+   * 출력 전체에서 찾으면, 대화 내용 안에 그 글자가 들어 있을 때 멀쩡한 결과를
+   * 오류로 잘못 읽는다 — 실제로 그 일이 있었다.
+   */
+  const before = i < 0 ? out : out.slice(0, i);
+  if (before.includes('ARMUX_HOOKS:no-node')) return { error: 'no-node', items: [] };
+  if (i < 0 || j <= i) return { error: 'no-output', items: [], raw: out.slice(0, 200) };
+  try {
+    return JSON.parse(out.slice(i, j + 1));
   } catch (e) {
     return { error: 'parse', items: [] };
   }
@@ -203,7 +230,7 @@ async function find(sessionId, cwd) {
   const script = `
 const fs = require('fs'), os = require('os'), path = require('path');
 const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
-const want = process.argv[1] || ''; // node -e: 인자는 argv[1] 부터
+const want = ARMUX_ARGS.cwd || '';
 const slug = want ? want.replace(/[^A-Za-z0-9]/g, '-') : '';
 let dirs = [];
 try { dirs = fs.readdirSync(root).map((d) => path.join(root, d)); } catch (e) { console.log('{}'); process.exit(0); }
@@ -224,16 +251,7 @@ const pick = (list) => {
 const best = pick(mine.length ? mine : dirs);
 console.log(JSON.stringify(best ? { file: best.file, size: best.size, exact: mine.length > 0 } : {}));
 `.trim();
-  const { stdout } = await ssh.exec(sessionId, `node -e ${q(script)} ${q(cwd || '')}`, 15000);
-  const text = String(stdout || '');
-  const i = text.indexOf('{');
-  const j = text.lastIndexOf('}');
-  if (i < 0 || j <= i) return {};
-  try {
-    return JSON.parse(text.slice(i, j + 1));
-  } catch (e) {
-    return {};
-  }
+  return runScript(sessionId, script, { cwd: cwd || '' });
 }
 
 module.exports = { read, find };
