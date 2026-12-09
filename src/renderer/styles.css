@@ -4237,3 +4237,10 @@ html:not(.ui-light) .ccv-user .ccv-blocks { background: #1d2c40; }
  * 숨겨지지 않았다 (Claude 가 없는 판에도 "채팅" 버튼이 보였다).
  */
 .pane-tools button.hidden { display: none; }
+
+/* 채팅 상태줄: 끝남 / 중단됨 (작업 중은 노란 점, 끝나면 색만 바뀐다) */
+.ccv-work.ccv-done .ccv-work-dot { background: var(--ok); animation: none; box-shadow: none; }
+.ccv-work.ccv-done .ccv-work-text { color: var(--ok); }
+.ccv-work.ccv-cancel .ccv-work-dot { background: var(--fg-dim); animation: none; box-shadow: none; }
+.ccv-work.ccv-cancel .ccv-work-text { color: var(--fg-dim); }
+.ccv-work-stop.hidden { display: none; }

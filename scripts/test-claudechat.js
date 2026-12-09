@@ -207,6 +207,39 @@ app.whenReady().then(async () => {
   const stopped = fs.existsSync(stopFile) ? fs.readFileSync(stopFile, 'utf8').trim() : '(없음)';
   ok('중단 버튼이 Esc 를 보낸다', stopped.includes('^['), JSON.stringify(stopped));
 
+  // 끝나면 "완료", 끊으면 "중단됨" 이 같은 자리에 남아야 한다
+  await js(`(() => { const l = activeLeaf(); l.busy = true; l.chat.sync(); return true })()`);
+  await sleep(600);
+  await js(`(() => { const l = activeLeaf(); l.term.write('\\u001b[2J'); l.busy = false; l.chat.sync(); return true })()`);
+  await sleep(900);
+  const done = await js(`(() => { const r = activeLeaf().chat.el; const e = r.querySelector('.ccv-work');
+    return { 보임: !e.classList.contains('hidden'), 완료표시: e.classList.contains('ccv-done'),
+             글: r.querySelector('.ccv-work-text').textContent,
+             중단버튼: !r.querySelector('.ccv-work-stop').classList.contains('hidden') } })()`);
+  ok('끝나면 "완료" 로 남는다', done.보임 && done.완료표시 && done.글.includes('완료'), JSON.stringify(done));
+  ok('끝난 뒤에는 중단 버튼을 감춘다', done.중단버튼 === false);
+  ok('걸린 시간이 함께 나온다', /\d+초|\d+분/.test(done.글), done.글);
+
+  // ESC 로 끊었을 때
+  await js(`(() => { const l = activeLeaf(); l.busy = true; l.chat.sync(); return true })()`);
+  await sleep(600);
+  await js(`(() => { const l = activeLeaf(); l.cancelAt = Date.now(); l.busy = false; l.chat.sync(); return true })()`);
+  await sleep(700);
+  const cancelled = await js(`(() => { const r = activeLeaf().chat.el; const e = r.querySelector('.ccv-work');
+    return { 중단표시: e.classList.contains('ccv-cancel'), 글: r.querySelector('.ccv-work-text').textContent } })()`);
+  ok('끊으면 "중단됨" 으로 남는다', cancelled.중단표시 && cancelled.글.includes('중단'), JSON.stringify(cancelled));
+
+  // 다시 일이 시작되면 그 표시는 작업 중으로 바뀐다
+  await js(`(() => { const l = activeLeaf(); l.busy = true; l.chat.sync(); return true })()`);
+  await sleep(700);
+  const again = await js(`(() => { const r = activeLeaf().chat.el; const e = r.querySelector('.ccv-work');
+    return { 작업중: !e.classList.contains('ccv-done') && !e.classList.contains('ccv-cancel'),
+             글: r.querySelector('.ccv-work-text').textContent,
+             중단버튼: !r.querySelector('.ccv-work-stop').classList.contains('hidden') } })()`);
+  ok('다시 시작하면 작업 중으로 돌아온다', again.작업중 && again.중단버튼, JSON.stringify(again));
+  await js(`(() => { const l = activeLeaf(); l.busy = false; l.cancelAt = 0; l.chat.sync(); return true })()`);
+  await sleep(300);
+
   // 많은 대화에서도 처음에는 최근 것만 그리고, 위로 올리면 그때 더 불러온다
   {
     const BIG = path.join(path.dirname(FIXTURE), 'big.jsonl');

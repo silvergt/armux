@@ -423,14 +423,70 @@ window.ClaudeChat = (function () {
       syncWorking(busy);
     }
 
-    /** 터미널에 떠 있는 작업 상태줄을 그대로 보여 준다 */
+    /*
+     * 아래쪽 한 줄로 "지금 무슨 상태인지" 를 알려 준다.
+     *
+     *   작업 중 — 터미널에 떠 있는 상태줄을 그대로 (✻ Envisioning… (30s · ↓ 2.6k tokens))
+     *   끝남   — 방금 끝났으면 걸린 시간과 함께 (✓ 완료 · 2분 13초)
+     *   중단됨 — 사용자가 ESC 로 끊었으면 (⨯ 중단됨 · 41초)
+     *
+     * 끝난 표시는 다음 일이 시작될 때까지 남겨 둔다 — 자리를 비우면 "끝난 건지
+     * 아직인지" 를 다시 알 수 없기 때문이다.
+     */
+    let turnStart = 0; // 지금 턴이 시작한 시각
+    let turnTokens = ''; // 마지막으로 본 상태줄의 토큰 표시
+    let lastResult = null; // { kind: 'done' | 'cancel', ms, tokens }
+
+    const fmtSpan = (ms) => {
+      const sec = Math.max(1, Math.round(ms / 1000));
+      if (sec < 60) return `${sec}초`;
+      const m = Math.floor(sec / 60);
+      const r = sec % 60;
+      return r ? `${m}분 ${r}초` : `${m}분`;
+    };
+
+    /** 상태줄에서 토큰 표시만 뽑는다 ("↓ 2.6k tokens") */
+    function tokensOf(line) {
+      const m = /[↑↓]\s*[\d.]+[kKmM]?\s*tokens?/.exec(line || '');
+      return m ? m[0].trim() : '';
+    }
+
     function syncWorking(busyHint) {
       const line = (opts.workingLine && opts.workingLine()) || '';
-      const busy = line || busyHint;
-      work.classList.toggle('hidden', !busy);
-      if (!busy) return;
-      // 상태줄이 있으면 그대로(글자·남은 시간·토큰까지), 없으면 훅이 알려 준 "작업 중"
-      workText.textContent = line || '작업 중…';
+      const busy = Boolean(line || busyHint);
+
+      if (busy) {
+        if (!turnStart) turnStart = Date.now();
+        if (line) turnTokens = tokensOf(line) || turnTokens;
+        lastResult = null;
+        work.classList.remove('hidden');
+        work.classList.remove('ccv-done', 'ccv-cancel');
+        workStop.classList.remove('hidden');
+        workText.textContent = line || '작업 중…';
+        return;
+      }
+
+      // 방금 끝났다 — 어떻게 끝났는지 적는다
+      if (turnStart) {
+        const ms = Date.now() - turnStart;
+        const cancelledAt = (opts.cancelAt && opts.cancelAt()) || 0;
+        const cancelled = cancelledAt >= turnStart - 1000;
+        lastResult = { kind: cancelled ? 'cancel' : 'done', ms, tokens: turnTokens };
+        turnStart = 0;
+        turnTokens = '';
+      }
+
+      if (!lastResult) {
+        work.classList.add('hidden');
+        return;
+      }
+      work.classList.remove('hidden');
+      work.classList.toggle('ccv-done', lastResult.kind === 'done');
+      work.classList.toggle('ccv-cancel', lastResult.kind === 'cancel');
+      workStop.classList.add('hidden'); // 끝난 일은 끊을 것이 없다
+      const span = fmtSpan(lastResult.ms);
+      const tok = lastResult.tokens ? ` · ${lastResult.tokens}` : '';
+      workText.textContent = lastResult.kind === 'done' ? `✓ 완료 · ${span}${tok}` : `⨯ 중단됨 · ${span}${tok}`;
     }
 
     /* -------------------------------- 보내기 ------------------------------- */

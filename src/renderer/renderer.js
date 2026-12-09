@@ -2236,6 +2236,8 @@ function agentInterrupted(leaf) {
     }
   }
   if (!changed) return;
+  leaf.cancelAt = Date.now(); // 채팅 화면이 "중단됨" 이라고 적는 데 쓴다
+  if (leaf.chat) leaf.chat.sync();
   leaf.screenBusyAt = 0;
   leaf.wasThinking = false;
   for (const id of targets) leaf.paneWas[id] = 'idle'; // 내가 끊은 것이니 "끝났다" 알림은 내지 않는다
@@ -3121,6 +3123,7 @@ function toggleClaudeChat(leaf) {
       },
       isBusy: () => Boolean(leaf.busy),
       workingLine: () => agentWorkingLine(leaf),
+      cancelAt: () => leaf.cancelAt || 0, // 사용자가 ESC 로 끊은 시각
       isWaiting: () => Object.values(leaf.hookByPane || {}).includes('alert') || Boolean(leaf.alert),
       cwd: () => (leaf.probe && leaf.probe.cwd) || '',
       // 지금 tmux 에서 보고 있는 창의 기록을 쓴다 (창을 바꾸면 채팅도 따라간다)
