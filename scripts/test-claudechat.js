@@ -269,6 +269,74 @@ app.whenReady().then(async () => {
     ok('더 불러와도 최신 대화는 그대로 있다', await js(`activeLeaf().chat.el.textContent.includes('답변 120')`));
   }
 
+  // 위를 읽는 중에 새 글이 오면 끌어내리지 않고 알려만 준다
+  await js(`(() => { const log = activeLeaf().chat.el.querySelector('.ccv-log');
+    log.scrollTop = Math.max(60, Math.floor(log.scrollHeight * 0.3)); log.dispatchEvent(new Event('scroll')); return true })()`);
+  await sleep(400);
+  const topBefore = await js(`activeLeaf().chat.el.querySelector('.ccv-log').scrollTop`);
+  // 지금 보고 있는 기록에 붙여야 화면에 나타난다 (앞 단계에서 다른 기록으로 바뀌어 있다)
+  const nowFile = await js(`activeLeaf().chat.el.querySelector('.ccv-title').title`);
+  fs.appendFileSync(nowFile, JSON.stringify({ type: 'assistant', uuid: `up-${Date.now()}`, message: { role: 'assistant', content: [{ type: 'text', text: '위를 볼 때 온 글' }] } }) + '\n');
+  await sleep(4500);
+  const upState = await js(`(() => { const r = activeLeaf().chat.el; const log = r.querySelector('.ccv-log');
+    return { 자리: log.scrollTop, 알림: !r.querySelector('.ccv-new').classList.contains('hidden') } })()`);
+  ok('위를 읽는 중에는 끌어내리지 않는다', upState.자리 <= topBefore + 40, `${topBefore} → ${upState.자리}`);
+  ok('대신 "새 글" 로 알려 준다', upState.알림 === true);
+  await js(`(() => { activeLeaf().chat.el.querySelector('.ccv-new').click(); return true })()`);
+  await sleep(500);
+  const afterJump = await js(`(() => { const r = activeLeaf().chat.el; const log = r.querySelector('.ccv-log');
+    return { 바닥: log.scrollHeight - log.scrollTop - log.clientHeight < 80, 알림: !r.querySelector('.ccv-new').classList.contains('hidden') } })()`);
+  ok('"새 글" 을 누르면 바닥으로 내려간다', afterJump.바닥 && !afterJump.알림, JSON.stringify(afterJump));
+
+  /* ------------------------- 꼼꼼히 보기(케이스 점검) ------------------------- */
+
+  // 메시지마다 시각이 붙고, 머리줄에 모델 이름이 나온다
+  const BIG2 = path.join(path.dirname(FIXTURE), 'rich.jsonl');
+  const row2 = (type, role, content, uuid, extra) =>
+    JSON.stringify(Object.assign({ type, uuid, timestamp: new Date().toISOString(), message: Object.assign({ role, content }, extra || {}) }));
+  fs.writeFileSync(BIG2, [
+    row2('user', 'user', '<command-name>/model</command-name>\n<command-message>model</command-message>', 'r1'),
+    row2('user', 'user', '<local-command-stdout>Set model to Fable 5.1</local-command-stdout>', 'r2'),
+    row2('user', 'user', '<system-reminder>숨겨야 할 귀띔</system-reminder>진짜 질문입니다', 'r3'),
+    row2('assistant', 'assistant', [{ type: 'text', text: '답변입니다' }], 'r4', { model: 'claude-opus-5' }),
+    JSON.stringify({ type: 'user', uuid: 'r5', isSidechain: true, message: { role: 'user', content: '하위 에이전트 속 대화' } })
+  ].join('\n') + '\n');
+  await js(`(() => { const l = activeLeaf();
+    l.transcriptByPane = { '%5': ${JSON.stringify(BIG2)} };
+    l.probe = { panes: [{ id: '%5', visible: true, cmd: 'claude' }] }; return true })()`);
+  await sleep(4500);
+  const rich = await js(`(() => { const r = activeLeaf().chat.el; return {
+    제목: r.querySelector('.ccv-title').textContent,
+    시각: [...r.querySelectorAll('.ccv-when')].length,
+    명령: [...r.querySelectorAll('.ccv-cmd')].map(e => e.textContent),
+    글: r.textContent,
+  } })()`);
+  ok('머리줄에 모델 이름이 나온다', rich.제목.includes('Opus'), rich.제목);
+  ok('메시지에 시각이 붙는다', rich.시각 >= 1, `${rich.시각}개`);
+  ok('슬래시 명령은 명령처럼 보인다', rich.명령.includes('/model'), JSON.stringify(rich.명령));
+  ok('꺾쇠 태그가 그대로 보이지 않는다', !rich.글.includes('<system-reminder>') && !rich.글.includes('<command-name>'),
+    rich.글.includes('<') ? '태그 남음' : '깨끗');
+  ok('숨겨야 할 귀띔은 빠지고 진짜 질문만 남는다', rich.글.includes('진짜 질문입니다') && !rich.글.includes('숨겨야 할 귀띔'));
+  ok('하위 에이전트 대화는 섞이지 않는다', !rich.글.includes('하위 에이전트 속 대화'));
+
+  // 승인 버튼이 화면의 선택지를 그대로 쓴다
+  await js(`(() => { const l = activeLeaf();
+    l.term.write('\\r\\n\\u276f 1. Yes\\r\\n  2. Yes, and don\\u2019t ask again\\r\\n  3. No, and tell Claude what to do\\r\\n');
+    l.hookByPane = { '%5': 'alert' }; l.chat.sync(); return true })()`);
+  await sleep(700);
+  const choices = await js(`(() => { const r = activeLeaf().chat.el;
+    return [...r.querySelectorAll('.ccv-askbtn')].map(b => b.textContent) })()`);
+  ok('승인 버튼이 화면의 선택지를 따라간다', choices.length === 4 && choices[2].includes('3'), JSON.stringify(choices));
+
+  // 연결이 끊긴 판에서는 보낼 수 없다고 알려 준다
+  await js(`(() => { const l = activeLeaf(); l.status = 'closed'; l.chat.sync(); return true })()`);
+  await sleep(300);
+  const off = await js(`(() => { const r = activeLeaf().chat.el; const ta = r.querySelector('.ccv-input');
+    return { 막힘: ta.disabled, 안내: ta.placeholder } })()`);
+  ok('끊긴 판에서는 입력을 막고 이유를 적는다', off.막힘 && off.안내.includes('연결'), JSON.stringify(off));
+  await js(`(() => { const l = activeLeaf(); l.status = 'ready'; l.hookByPane = {}; l.chat.sync(); return true })()`);
+  await sleep(300);
+
   // 터미널로 돌아가기
   await js(`(() => { const r = activeLeaf().chat.el; [...r.querySelectorAll('.ccv-hbtn')].find(b => b.textContent === '터미널').click(); return true })()`);
   await sleep(400);

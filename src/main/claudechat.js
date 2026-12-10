@@ -79,13 +79,44 @@ function compact(line) {
   let d;
   try { d = JSON.parse(line); } catch (e) { return null; }
   if (d.type !== 'user' && d.type !== 'assistant') return null;
+  // 하위 에이전트(sub agent)의 속 대화는 본 대화에 섞지 않는다
+  if (d.isSidechain) return null;
   const content = (d.message || {}).content;
   const blocks = [];
+  /*
+   * 사람이 쓴 글에는 Claude Code 가 끼워 넣는 꼬리표가 섞여 온다.
+   *   <system-reminder>…</system-reminder>   — 도구에 주는 귀띔. 사람 말이 아니다 → 버린다
+   *   <command-name>/model</command-name>    — 슬래시 명령을 쓴 것 → "/model" 한 줄로
+   *   <local-command-stdout>…</local-command-stdout> — 그 명령의 결과 → 결과 칸으로
+   * 그대로 두면 채팅에 꺾쇠 태그가 그대로 보인다.
+   */
+  const tidy = (raw) => {
+    let t = String(raw == null ? '' : raw);
+    t = t.replace(/<system-reminder>[\\s\\S]*?<\\/system-reminder>/g, '');
+    const cmdName = /<command-name>([^<]*)<\\/command-name>/.exec(t);
+    const cmdOut = /<local-command-stdout>([\\s\\S]*?)<\\/local-command-stdout>/.exec(t);
+    if (cmdName || cmdOut) {
+      const name = cmdName ? cmdName[1].trim() : '';
+      const out = cmdOut ? cmdOut[1].trim() : '';
+      return { cmd: name, out };
+    }
+    return { text: t.trim() };
+  };
+
   if (typeof content === 'string') {
-    if (content.trim()) blocks.push({ t: 'text', text: cut(content) });
+    const r = tidy(content);
+    if (r.cmd || r.out) {
+      if (r.cmd) blocks.push({ t: 'cmd', text: r.cmd });
+      if (r.out) blocks.push({ t: 'result', text: cut(r.out) });
+    } else if (r.text) blocks.push({ t: 'text', text: cut(r.text) });
   } else if (Array.isArray(content)) {
     for (const b of content) {
-      if (b.type === 'text') { if (String(b.text || '').trim()) blocks.push({ t: 'text', text: cut(b.text) }); }
+      if (b.type === 'text') {
+        const r = tidy(b.text);
+        if (r.cmd) blocks.push({ t: 'cmd', text: r.cmd });
+        if (r.out) blocks.push({ t: 'result', text: cut(r.out) });
+        if (r.text) blocks.push({ t: 'text', text: cut(r.text) });
+      }
       else if (b.type === 'thinking') blocks.push({ t: 'thinking', text: cut(b.thinking) });
       else if (b.type === 'tool_use') {
         const inp = b.input || {};
@@ -100,7 +131,9 @@ function compact(line) {
     }
   }
   if (!blocks.length) return null;
-  return { uuid: d.uuid, role: d.type, ts: d.timestamp || '', blocks };
+  // 모델 이름은 화면 위에 "무엇이 답하고 있는지" 를 적는 데 쓴다
+  const model = (d.message || {}).model || '';
+  return { uuid: d.uuid, role: d.type, ts: d.timestamp || '', model, blocks };
 }
 
 /*

@@ -3017,6 +3017,37 @@ function applyPaneBody(leaf) {
 }
 
 /**
+ * 터미널에 떠 있는 "골라 주세요" 선택지를 읽는다.
+ *
+ *   ❯ 1. Yes
+ *     2. Yes, and don't ask again for …
+ *     3. No, and tell Claude what to do differently
+ *
+ * 채팅 화면의 승인 버튼을 이 선택지 그대로 만들기 위해서다. 숫자로 시작하는 줄만
+ * 모으고, 사람이 읽을 부분만 남긴다. 없으면 빈 배열(그러면 기본 버튼을 쓴다).
+ */
+function agentChoices(leaf) {
+  if (!leaf || !leaf.term || leaf.mode !== 'terminal') return [];
+  try {
+    const out = [];
+    for (const raw of bottomNonEmptyLines(leaf, 12)) {
+      const line = raw.replace(/^[\s❯>›»*]+/, '').trim();
+      const m = /^(\d)[.)]\s+(.{1,60})/.exec(line);
+      if (!m) continue;
+      const label = m[2].replace(/\s+/g, ' ').trim();
+      if (out.some((o) => o.key === m[1])) continue;
+      out.push({ key: m[1], label });
+    }
+    // 1번부터 차례로 있는 경우만 선택지로 본다 (글 속의 번호 목록과 헷갈리지 않게)
+    out.sort((a, b) => Number(a.key) - Number(b.key));
+    const proper = out.length >= 2 && out[0].key === '1' && out.every((o, i) => Number(o.key) === i + 1);
+    return proper ? out.slice(0, 5) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+/**
  * 터미널 화면 아래쪽에 떠 있는 "작업 중" 상태줄을 그대로 가져온다.
  *
  *   "✻ Envisioning… (30s · ↓ 2.6k tokens · thinking more with high effort)"
@@ -3124,6 +3155,8 @@ function toggleClaudeChat(leaf) {
       isBusy: () => Boolean(leaf.busy),
       workingLine: () => agentWorkingLine(leaf),
       cancelAt: () => leaf.cancelAt || 0, // 사용자가 ESC 로 끊은 시각
+      options: () => agentChoices(leaf), // 화면에 떠 있는 선택지 (승인 버튼용)
+      isReady: () => leaf.status === 'ready' && Boolean(leaf.sessionId),
       isWaiting: () => Object.values(leaf.hookByPane || {}).includes('alert') || Boolean(leaf.alert),
       cwd: () => (leaf.probe && leaf.probe.cwd) || '',
       // 지금 tmux 에서 보고 있는 창의 기록을 쓴다 (창을 바꾸면 채팅도 따라간다)

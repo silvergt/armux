@@ -86,7 +86,12 @@ window.ClaudeChat = (function () {
     const ask = document.createElement('div');
     ask.className = 'ccv-ask hidden';
     const askLabel = document.createElement('span');
+    askLabel.className = 'ccv-ask-label';
     askLabel.textContent = 'Claude 가 답을 기다리고 있습니다';
+    const askBtns = document.createElement('span');
+    askBtns.className = 'ccv-ask-btns';
+    ask.append(askLabel, askBtns);
+
     const mkAsk = (label, keys, tip) => {
       const b = document.createElement('button');
       b.className = 'ccv-askbtn';
@@ -95,13 +100,46 @@ window.ClaudeChat = (function () {
       b.addEventListener('click', () => opts.write(keys));
       return b;
     };
-    ask.append(
-      askLabel,
-      mkAsk('1 예', '1', '1 번을 고릅니다'),
-      mkAsk('2 아니오', '2', '2 번을 고릅니다'),
-      mkAsk('Enter', '\r', '그냥 Enter'),
-      mkAsk('Esc 중단', '\x1b', '지금 작업을 끊습니다')
-    );
+
+    /*
+     * 승인 버튼은 터미널에 실제로 떠 있는 선택지를 그대로 옮긴다.
+     *   "❯ 1. Yes"  "2. Yes, and don't ask again"  "3. No, and tell Claude what to do"
+     * 예전에는 늘 "1 예 / 2 아니오" 로 고정이라, 선택지가 셋인 질문에서는 무엇을
+     * 누르는지 알 수 없었다. 못 읽으면 예전처럼 기본 버튼을 둔다.
+     */
+    let askShown = null; // 아직 한 번도 안 만들었다 (빈 문자열이면 첫 번째를 건너뛴다)
+    function syncAsk(waiting) {
+      ask.classList.toggle('hidden', !waiting);
+      if (!waiting) return;
+      const opt = (opts.options && opts.options()) || [];
+      const key = opt.map((o) => `${o.key}:${o.label}`).join('|');
+      if (key === askShown) return;
+      askShown = key;
+      askBtns.innerHTML = '';
+      if (opt.length) {
+        for (const o of opt) askBtns.appendChild(mkAsk(`${o.key} ${o.label}`, o.key, `${o.key} 번을 고릅니다`));
+        askBtns.appendChild(mkAsk('Esc 중단', '\x1b', '지금 작업을 끊습니다'));
+      } else {
+        askBtns.append(
+          mkAsk('1 예', '1', '1 번을 고릅니다'),
+          mkAsk('2 아니오', '2', '2 번을 고릅니다'),
+          mkAsk('Enter', '\r', '그냥 Enter'),
+          mkAsk('Esc 중단', '\x1b', '지금 작업을 끊습니다')
+        );
+      }
+    }
+
+    /*
+     * 위쪽을 읽고 있을 때 새 글이 오면, 끌어내리지 않고 알려만 준다.
+     * (끌어내리면 읽던 줄을 잃고, 아무 말이 없으면 새 글이 온 줄 모른다)
+     */
+    const newBtn = document.createElement('button');
+    newBtn.className = 'ccv-new hidden';
+    newBtn.textContent = '새 글 ↓';
+    newBtn.addEventListener('click', () => {
+      log.scrollTop = log.scrollHeight;
+      newBtn.classList.add('hidden');
+    });
 
     /* ------------------------------ 작업 중 줄 ----------------------------- */
     /*
@@ -134,7 +172,7 @@ window.ClaudeChat = (function () {
     send.textContent = '전송';
     foot.append(ta, send);
 
-    root.append(head, log, work, ask, foot);
+    root.append(head, log, newBtn, work, ask, foot);
 
     /* ------------------------------- 상태 -------------------------------- */
     let file = null;
@@ -159,8 +197,12 @@ window.ClaudeChat = (function () {
       showThinking = !showThinking;
       btnThink.classList.toggle('on', showThinking);
       root.classList.toggle('ccv-thinking', showThinking);
-      // 켜는 순간, 그동안 건너뛴 "생각만 있는 메시지" 까지 포함해 처음부터 다시 그린다
-      redrawAll();
+      // 켜는 순간, 그동안 건너뛴 "생각만 있는 메시지" 까지 포함해 다시 그린다.
+      // 읽던 자리는 지킨다 — 바닥에 있었으면 바닥으로, 아니면 보던 곳으로.
+      const stick = atBottom();
+      const keep = log.scrollTop;
+      redrawAll(stick);
+      if (!stick) log.scrollTop = keep;
     });
 
     /** 지금까지 받은 메시지로 화면을 처음부터 다시 그린다 */
@@ -192,6 +234,13 @@ window.ClaudeChat = (function () {
         d.className = 'ac-md ccv-md';
         if (window.Markdown) window.Markdown.into(d, b.text); // 링크·복사 버튼까지 묶어 준다
         else d.textContent = b.text;
+        return d;
+      }
+      if (b.t === 'cmd') {
+        const d = document.createElement('div');
+        d.className = 'ccv-cmd';
+        d.textContent = b.text.startsWith('/') ? b.text : `/${b.text}`;
+        d.title = '슬래시 명령';
         return d;
       }
       if (b.t === 'thinking') {
@@ -238,8 +287,30 @@ window.ClaudeChat = (function () {
     }
 
     let lastRole = null;
+    let lastModel = '';
 
-    function addItem(it) {
+    /** 2026-12-10T05:21:33Z → "14:21" (못 읽으면 빈 글자) */
+    function hhmm(ts) {
+      if (!ts) return '';
+      const d = new Date(ts);
+      if (isNaN(d.getTime())) return '';
+      const p = (n) => String(n).padStart(2, '0');
+      return `${p(d.getHours())}:${p(d.getMinutes())}`;
+    }
+
+    /** claude-opus-5 → "Opus 5" 처럼 짧게 */
+    function modelName(m) {
+      const s2 = String(m || '');
+      if (!s2 || s2 === '<synthetic>') return '';
+      const base = s2.replace(/^claude-/, '').replace(/-\d{8}$/, '');
+      return base
+        .split('-')
+        .map((w) => (/^\d/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
+        .join(' ');
+    }
+
+    function addItem(it, into, roleRef) {
+      const host = into || log;
       if (it.uuid && seen.has(it.uuid)) return;
       if (it.uuid) seen.add(it.uuid);
       // 생각만 있는 메시지는 "생각 보기" 를 켰을 때만 (안 그러면 빈 줄만 남는다)
@@ -251,25 +322,36 @@ window.ClaudeChat = (function () {
       // 도구 결과만 있는 사용자 메시지는 바로 앞 도구 호출 아래에 붙인다(말풍선을 만들지 않는다)
       const onlyResults = it.role === 'user' && it.blocks.every((b) => b.t === 'result');
       if (onlyResults) {
-        const host = log.querySelector('.ccv-msg:last-child .ccv-blocks') || log;
-        for (const b of it.blocks) host.appendChild(blockEl(b));
+        const prev = host.querySelector('.ccv-msg:last-child .ccv-blocks');
+        const box = prev || host;
+        for (const b of it.blocks) box.appendChild(blockEl(b));
         return;
       }
       const msg = document.createElement('div');
       msg.className = `ccv-msg ccv-${it.role}`;
-      // 같은 쪽이 연달아 말하면 이름을 한 번만 적는다
-      if (it.role !== lastRole) {
+      // 같은 쪽이 연달아 말하면 이름을 한 번만 적는다 (시각은 그 줄 오른쪽에)
+      if (it.role !== (roleRef ? roleRef.last : lastRole)) {
         const who = document.createElement('div');
         who.className = 'ccv-who';
         who.textContent = it.role === 'user' ? '나' : 'Claude';
+        const when = hhmm(it.ts);
+        if (when) {
+          const t = document.createElement('span');
+          t.className = 'ccv-when';
+          t.textContent = when;
+          t.title = it.ts ? new Date(it.ts).toLocaleString('ko-KR') : '';
+          who.appendChild(t);
+        }
         msg.appendChild(who);
       }
-      lastRole = it.role;
+      if (it.model) lastModel = it.model;
+      if (roleRef) roleRef.last = it.role;
+      else lastRole = it.role;
       const blocks = document.createElement('div');
       blocks.className = 'ccv-blocks';
       for (const b of it.blocks) blocks.appendChild(blockEl(b));
       msg.appendChild(blocks);
-      log.appendChild(msg);
+      host.appendChild(msg);
     }
 
     function render(newItems) {
@@ -280,7 +362,12 @@ window.ClaudeChat = (function () {
       if (!more.parentNode) log.insertBefore(more, log.firstChild);
       for (const it of newItems) addItem(it);
       items = items.concat(newItems);
-      if (stick) log.scrollTop = log.scrollHeight;
+      if (stick) {
+        log.scrollTop = log.scrollHeight;
+        newBtn.classList.add('hidden');
+      } else {
+        newBtn.classList.remove('hidden'); // 위를 보는 중 — 새 글이 왔다고만 알린다
+      }
     }
 
     /* ------------------------------- 불러오기 ------------------------------ */
@@ -304,10 +391,15 @@ window.ClaudeChat = (function () {
       title.title = next;
     }
 
+    let inFlight = false;
+
     async function tick() {
-      if (dead) return;
+      if (dead || inFlight) return; // 앞 요청이 아직 안 끝났으면 겹쳐 보내지 않는다
+      // 채팅이 가려져 있으면(터미널 화면으로 갔거나 다른 탭) 서버를 두드리지 않는다
+      if (!root.isConnected || root.classList.contains('hidden') || root.offsetParent === null) return;
       const sid = opts.sessionId();
       if (!sid) return;
+      inFlight = true;
       try {
         /*
          * tmux 창을 바꿨으면 그 창의 claude 로 갈아탄다.
@@ -385,6 +477,7 @@ window.ClaudeChat = (function () {
       } catch (e) {
         /* 한 번 못 읽어도 다음 틱에 다시 본다 */
       } finally {
+        inFlight = false;
         updateState();
         reschedule();
       }
@@ -405,11 +498,18 @@ window.ClaudeChat = (function () {
         atStart = Boolean(res && res.atStart) || !older.length;
         more.classList.toggle('hidden', atStart);
         if (older.length) {
-          // 보고 있던 자리를 지키며 위에 끼워 넣는다
+          /*
+           * 앞에 끼워 넣는다 — 통째로 다시 그리면 대화가 쌓일수록 눌러 둔 도구가
+           * 접히고 점점 느려진다(170개에서 이미 체감된다).
+           * 보고 있던 자리는 늘어난 높이만큼 내려 그대로 둔다.
+           */
           const before = log.scrollHeight;
           const keep = log.scrollTop;
+          const frag = document.createDocumentFragment();
+          const roleRef = { last: null };
+          for (const it of older) addItem(it, frag, roleRef);
+          log.insertBefore(frag, more.nextSibling);
           items = older.concat(items);
-          redrawAll(false);
           log.scrollTop = keep + (log.scrollHeight - before);
         }
       } catch (e) {
@@ -429,13 +529,24 @@ window.ClaudeChat = (function () {
     log.addEventListener('scroll', () => {
       const up = log.scrollTop < lastScrollTop;
       lastScrollTop = log.scrollTop;
+      if (atBottom()) newBtn.classList.add('hidden');
       if (up && log.scrollTop < 40) loadOlder();
     });
 
     function updateState() {
       const busy = opts.isBusy && opts.isBusy();
       const waiting = opts.isWaiting && opts.isWaiting();
-      ask.classList.toggle('hidden', !waiting);
+      // 머리줄: 무엇이 답하고 있는지(모델)와, 글을 보낼 수 있는 상태인지
+      const mn = modelName(lastModel);
+      title.textContent = mn ? `Claude Code · ${mn}` : 'Claude Code';
+      const ready = !opts.isReady || opts.isReady();
+      ta.disabled = !ready;
+      send.disabled = !ready;
+      ta.placeholder = ready
+        ? '메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈)'
+        : '터미널이 연결되어 있지 않아 보낼 수 없습니다';
+      foot.classList.toggle('ccv-off', !ready);
+      syncAsk(waiting);
       if (waiting) setState('응답 대기 중', 'wait');
       else if (busy) setState('작업 중…', 'busy');
       else setState('', '');
@@ -600,8 +711,15 @@ window.ClaudeChat = (function () {
     }
 
     timer = setInterval(tick, pollEvery);
-    // 상태줄은 터미널 화면에서 바로 읽으므로 서버에 묻지 않는다 — 자주 갱신해도 된다
-    const workTimer = setInterval(() => syncWorking(opts.isBusy && opts.isBusy()), 400);
+    /*
+     * 화면에서 바로 읽는 것들(작업 상태줄 · 승인 선택지 · 연결 상태)은 서버에 묻지
+     * 않으므로 자주 다시 본다. 선택지는 질문이 뜨고 한 박자 뒤에 그려지기 때문에,
+     * 한 번만 보고 말면 "1 예 / 2 아니오" 기본 버튼에서 바뀌지 않는다.
+     */
+    const workTimer = setInterval(() => {
+      if (!root.isConnected || root.offsetParent === null) return; // 가려져 있으면 쉰다
+      updateState();
+    }, 400);
     tick();
 
     return {
