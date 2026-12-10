@@ -369,6 +369,103 @@ app.whenReady().then(async () => {
   await js(`(() => { const l = activeLeaf(); l.status = 'ready'; l.hookByPane = {}; l.chat.sync(); return true })()`);
   await sleep(300);
 
+  /* ----------------------- 화면이 밀리지 않는가(넘침) ---------------------- */
+  /*
+   * 긴 URL·긴 한 단어·넓은 표·넓은 코드·긴 도구 결과를 한꺼번에 넣고,
+   * 글이 말풍선 밖으로 나가거나 화면이 가로로 밀리지 않는지 본다.
+   * (예전에는 긴 한 줄 때문에 채팅 전체에 가로 스크롤이 생겼다)
+   */
+  const LONG_URL = 'https://github.com/silvergt/armux/actions/runs/48459728008/jobs/very-long-job-name?check=true&utm_source=armux';
+  const WIDE = 'x'.repeat(400);
+  // 지금 화면에 떠 있는 기록 파일에 붙여야 한다 (앞 검사에서 다른 파일로 갈아탔다)
+  const liveFile = await js(`activeLeaf().chat.el.querySelector('.ccv-title').title`);
+  fs.appendFileSync(
+    liveFile,
+    [
+      JSON.stringify({ type: 'user', uuid: 'w1', timestamp: new Date().toISOString(),
+        message: { role: 'user', content: '봐줘 ' + LONG_URL + ' ' + 'ABCDEFGHIJ'.repeat(20) } }),
+      JSON.stringify({ type: 'assistant', uuid: 'w2', timestamp: new Date().toISOString(),
+        message: { role: 'assistant', content: [{ type: 'text',
+          text: '- 첫째\n- 둘째\n  - 중첩 하나\n  - 중첩 둘\n\n> 인용 첫 줄\n> 인용 둘째 줄\n\n```python\nprint("' + WIDE + '")\n```\n\n' + LONG_URL }] } }),
+      JSON.stringify({ type: 'assistant', uuid: 'w3', timestamp: new Date().toISOString(),
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tw', name: 'Bash', input: { command: 'echo ' + WIDE } }] } }),
+      JSON.stringify({ type: 'user', uuid: 'w4', timestamp: new Date().toISOString(),
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tw',
+          content: Array.from({ length: 12 }, (_, i) => i + ' ' + 'y'.repeat(200)).join('\n') }] } })
+    ].join('\n') + '\n'
+  );
+  await sleep(2600);
+
+  /** 글상자가 글칸 밖으로 나갔는지 — 스스로 스크롤되는 상자(코드·표) 안쪽은 뺀다 */
+  const overflowProbe = `(() => {
+    const r = activeLeaf().chat.el, log = r.querySelector('.ccv-log');
+    const lb = log.getBoundingClientRect();
+    const scrolls = (e) => {
+      for (let p = e.parentElement; p && p !== log; p = p.parentElement) {
+        const st = getComputedStyle(p);
+        if (/(auto|scroll)/.test(st.overflowX) || /(auto|scroll)/.test(st.overflow)) return true;
+      }
+      return false;
+    };
+    const bad = [];
+    for (const e of log.querySelectorAll('*')) {
+      if (scrolls(e)) continue;
+      const b = e.getBoundingClientRect();
+      if (b.width && (b.right > lb.right + 1 || b.left < lb.left - 1)) bad.push(e.className || e.tagName);
+    }
+    return { 가로스크롤: log.scrollWidth > log.clientWidth + 1, 넘친것: bad.slice(0, 5) };
+  })()`;
+  const ov = await js(overflowProbe);
+  ok('화면이 가로로 밀리지 않는다', ov.가로스크롤 === false, JSON.stringify(ov));
+  ok('글이 글칸 밖으로 삐져나가지 않는다', ov.넘친것.length === 0, JSON.stringify(ov.넘친것));
+
+  // 좁은 창에서도 마찬가지
+  win.setSize(700, 760);
+  await sleep(800);
+  const ovN = await js(overflowProbe);
+  ok('좁은 창에서도 밀리지 않는다', ovN.가로스크롤 === false && ovN.넘친것.length === 0, JSON.stringify(ovN));
+  win.setSize(1200, 760);
+  await sleep(600);
+
+  const shapes = await js(`(() => { const r = activeLeaf().chat.el;
+    const bub = [...r.querySelectorAll('.ccv-user .ccv-blocks')].pop();
+    const log = r.querySelector('.ccv-log');
+    const code = [...r.querySelectorAll('.ccv-md pre.md-pre')].pop();
+    const res = [...r.querySelectorAll('.ccv-result')].pop();
+    return {
+      말풍선안쪽: bub ? bub.getBoundingClientRect().right <= log.getBoundingClientRect().right + 1 : false,
+      말풍선줄수: bub ? bub.getBoundingClientRect().height > 40 : false,
+      // 넓은 코드는 코드블록(또는 그 안의 code) 안에서 가로로 민다
+      코드스스로스크롤: (() => {
+        if (!code) return false;
+        const inner = code.querySelector('code') || code;
+        return code.scrollWidth > code.clientWidth || inner.scrollWidth > inner.clientWidth;
+      })(),
+      중첩목록: r.querySelectorAll('.ccv-md ul ul').length,
+      인용덩이: r.querySelectorAll('.ccv-md blockquote').length,
+      결과줄수: res ? res.querySelector('.ccv-res-label').textContent : ''
+    } })()`);
+  ok('긴 URL 이 말풍선 안에서 접힌다', shapes.말풍선안쪽 && shapes.말풍선줄수, JSON.stringify(shapes));
+  ok('넓은 코드는 코드블록 안에서만 민다', shapes.코드스스로스크롤 === true, JSON.stringify(shapes.코드스스로스크롤));
+  ok('중첩 목록이 단계로 그려진다', shapes.중첩목록 >= 1, `ul ul ${shapes.중첩목록}개`);
+  ok('이어지는 인용은 한 덩이로 묶인다', shapes.인용덩이 === 1, `blockquote ${shapes.인용덩이}개`);
+  ok('도구 결과에 줄 수가 보인다', /\d+줄/.test(shapes.결과줄수), shapes.결과줄수);
+
+  // 답을 통째로 복사하는 단추
+  const copied = await js(`(() => { const r = activeLeaf().chat.el;
+    const b = [...r.querySelectorAll('.ccv-act')].pop(); if (!b) return null;
+    b.click(); return b.textContent })()`);
+  ok('답마다 "복사" 단추가 있다', copied === '복사됨', String(copied));
+
+  // 밝은 모드에서도 채팅이 밝아진다
+  await js(`(() => { window.armuxLight.apply(true); return true })()`);
+  await sleep(500);
+  const lightBg = await js(`getComputedStyle(activeLeaf().chat.el).backgroundColor`);
+  const lum = (s2) => { const m = /(\d+), (\d+), (\d+)/.exec(s2 || ''); return m ? (+m[1] + +m[2] + +m[3]) / 3 : -1; };
+  ok('밝은 모드에서 채팅도 밝아진다', lum(lightBg) > 200, String(lightBg));
+  await js(`(() => { window.armuxLight.apply(false); return true })()`);
+  await sleep(400);
+
   // 터미널로 돌아가기
   await js(`(() => { const r = activeLeaf().chat.el; [...r.querySelectorAll('.ccv-hbtn')].find(b => b.textContent === '터미널').click(); return true })()`);
   await sleep(400);

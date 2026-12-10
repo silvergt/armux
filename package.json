@@ -1,6 +1,6 @@
 {
   "name": "armux-terminal",
-  "version": "0.12.8",
+  "version": "0.12.9",
   "description": "iTerm 스타일의 크로스플랫폼 SSH 터미널 클라이언트 (Windows / macOS)",
   "main": "src/main/main.js",
   "author": "armux",
@@ -29,7 +29,8 @@
     "test:htmlpreview": "electron scripts/test-htmlpreview.js",
     "test:filedrop": "electron scripts/test-filedrop.js",
     "test:claudechat": "electron scripts/test-claudechat.js",
-    "test:localprobe": "electron scripts/test-localprobe.js"
+    "test:localprobe": "electron scripts/test-localprobe.js",
+    "test:chatpick": "electron scripts/test-chatpick.js"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",

@@ -83,14 +83,31 @@ window.Markdown = (function () {
   function render(md) {
     const lines = String(md == null ? '' : md).replace(/\r\n/g, '\n').split('\n');
     let html = '';
-    let list = null; // 'ul' | 'ol'
     let para = [];
-
-    const closeList = () => {
-      if (list) {
-        html += '</' + list + '>';
-        list = null;
+    /*
+     * 목록은 단계(들여쓰기)를 쌓아서 그린다.
+     * 예전에는 한 단계만 알아서 "  - 중첩 항목" 이 윗 항목과 같은 줄높이로 나왔다.
+     * 각 단계는 {종류, 들여쓴 칸 수, 지금 li 가 열려 있는지} 를 들고 있는다.
+     */
+    const stack = [];
+    const openList = (type, indent) => {
+      html += '<' + type + '>';
+      stack.push({ type, indent, liOpen: false });
+    };
+    const closeLi = (lvl) => {
+      if (lvl && lvl.liOpen) {
+        html += '</li>';
+        lvl.liOpen = false;
       }
+    };
+    const closeList = () => {
+      const lvl = stack.pop();
+      if (!lvl) return;
+      closeLi(lvl);
+      html += '</' + lvl.type + '>';
+    };
+    const closeListAll = () => {
+      while (stack.length) closeList();
     };
     const flushPara = () => {
       if (para.length) {
@@ -100,7 +117,13 @@ window.Markdown = (function () {
     };
     const closeAll = () => {
       flushPara();
-      closeList();
+      closeListAll();
+    };
+    const top = () => stack[stack.length - 1];
+    /** 들여쓴 칸 수 (탭은 두 칸으로 센다) */
+    const indentOf = (line) => {
+      const m = /^[\t ]*/.exec(line)[0];
+      return m.replace(/\t/g, '  ').length;
     };
 
     for (let i = 0; i < lines.length; i++) {
@@ -152,28 +175,47 @@ window.Markdown = (function () {
         continue;
       }
 
-      const quote = line.match(/^\s*>\s?(.*)$/);
-      if (quote) {
+      // 인용: 이어지는 > 줄은 한 덩이로 묶는다 (예전에는 줄마다 따로 상자가 생겼다)
+      if (/^\s*>\s?/.test(line)) {
         closeAll();
-        html += '<blockquote>' + inline(quote[1]) + '</blockquote>';
+        const buf = [];
+        while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+          buf.push(lines[i].replace(/^\s*>\s?/, ''));
+          i += 1;
+        }
+        i -= 1;
+        html += '<blockquote>' + inline(buf.join('\n')).replace(/\n/g, '<br>') + '</blockquote>';
         continue;
       }
 
-      const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
-      const ul = line.match(/^\s*[-*+]\s+(.*)$/);
+      const ol = line.match(/^[\t ]*\d+[.)]\s+(.*)$/);
+      const ul = line.match(/^[\t ]*[-*+]\s+(.*)$/);
       if (ol || ul) {
         flushPara();
         const want = ol ? 'ol' : 'ul';
-        if (list !== want) {
+        const ind = indentOf(line);
+        // 더 얕은 단계로 돌아왔으면 그만큼 닫는다
+        while (stack.length && ind < top().indent) closeList();
+        if (!stack.length || ind > top().indent) {
+          openList(want, ind); // 새 단계 — 열려 있는 부모 li 안으로 들어간다
+        } else if (top().type !== want) {
           closeList();
-          html += '<' + want + '>';
-          list = want;
+          openList(want, ind);
+        } else {
+          closeLi(top());
         }
-        html += '<li>' + inline((ol || ul)[1]) + '</li>';
+        html += '<li>' + inline((ol || ul)[1]);
+        top().liOpen = true;
         continue;
       }
 
-      closeList();
+      // 목록 항목 아래에 이어지는 들여쓴 줄은 그 항목의 다음 줄로 붙인다
+      if (stack.length && top().liOpen && /^[\t ]{2,}\S/.test(line)) {
+        html += '<br>' + inline(line.trim());
+        continue;
+      }
+
+      closeListAll();
       para.push(line);
     }
     closeAll();

@@ -3098,6 +3098,13 @@ function visiblePaneId(leaf) {
   return (vis && vis.id) || (panes[0] && panes[0].id) || DIRECT_PANE;
 }
 
+/** 지금 보고 있는 창의 tty (관찰기가 알려 준다. 모르면 빈 글자) */
+function visiblePaneTty(leaf) {
+  const panes = (leaf.probe && leaf.probe.panes) || [];
+  const vis = panes.find((p) => p.visible) || panes[0];
+  return (vis && vis.tty) || '';
+}
+
 /**
  * 지금 보고 있는 창에서 도는 Claude 의 대화 기록 경로.
  *
@@ -3186,6 +3193,8 @@ function toggleClaudeChat(leaf) {
       cwd: () => (leaf.probe && leaf.probe.cwd) || '',
       // 지금 tmux 에서 보고 있는 창의 기록을 쓴다 (창을 바꾸면 채팅도 따라간다)
       transcript: () => visibleTranscript(leaf),
+      // 그 창의 tty — 거기서 도는 claude 의 세션을 서버에서 곧장 알아낸다
+      tty: () => visiblePaneTty(leaf),
       paneKey: () => visiblePaneId(leaf),
       onBackToTerminal: () => toggleClaudeChat(leaf)
     });

@@ -255,36 +255,111 @@ async function runScript(sessionId, script, args) {
 /**
  * 이 판에서 도는 Claude 의 기록 파일 찾기.
  *
- * 훅이 알려 준 경로가 있으면 그것을 쓴다(가장 정확하다). 없으면 그 폴더(cwd)에
- * 해당하는 프로젝트 폴더에서 가장 최근에 쓰인 파일을 고른다 — Claude Code 는
- * 작업 폴더 경로의 / 를 - 로 바꾼 이름으로 폴더를 만든다.
+ * 예전에는 "훅이 알려 준 경로" 아니면 "그 폴더에서 가장 최근에 쓰인 파일" 이었다.
+ * 둘 다 틀릴 수 있다.
+ *   - 훅 경로는 한 번 기억하면 낡지 않는다. 그 창에서 claude 를 다시 켜도(혹은 훅이
+ *     아예 안 올라온 세션이면) 옛 대화가 계속 열렸다.
+ *   - "가장 최근" 은 한 서버에서 여러 claude 가 동시에 돌면 남의 대화를 가리킨다.
+ *     (오래전에 시작해 지금도 쓰는 세션이 흔하다 — 파일 시각으로는 못 가린다)
+ *
+ * 그래서 프로세스에서 곧장 알아낸다. 판(창)의 tty 를 알면 그 위에서 도는 claude 의
+ * pid 를 알 수 있고, Claude Code 는 pid 마다 ~/.claude/sessions/<pid>.json 에
+ * 자기 sessionId 와 작업 폴더를 적어 둔다. 기록 파일 이름이 곧 sessionId 다.
+ * 그 파일이 없는 판(옛 버전)에서는 명령줄의 --session-id / --resume 을 본다.
+ * 그것도 없으면 예전 방식(훅 경로 → 가장 최근 파일)으로 내려온다.
  */
-async function find(sessionId, cwd) {
+async function find(sessionId, cwd, tty, hint) {
   const script = `
-const fs = require('fs'), os = require('os'), path = require('path');
-const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
-const want = ARMUX_ARGS.cwd || '';
-const slug = want ? want.replace(/[^A-Za-z0-9]/g, '-') : '';
-let dirs = [];
-try { dirs = fs.readdirSync(root).map((d) => path.join(root, d)); } catch (e) { console.log('{}'); process.exit(0); }
-const mine = slug ? dirs.filter((d) => path.basename(d) === slug) : [];
-const pick = (list) => {
+const fs = require('fs'), os = require('os'), path = require('path'), cp = require('child_process');
+const home = os.homedir();
+const cfg = process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+const root = path.join(cfg, 'projects');
+const slugOf = (p) => String(p || '').replace(/[^A-Za-z0-9]/g, '-');
+const exists = (f) => { try { return fs.statSync(f).isFile(); } catch (e) { return false; } };
+const sizeOf = (f) => { try { return fs.statSync(f).size; } catch (e) { return 0; } };
+const mtimeOf = (f) => { try { return fs.statSync(f).mtimeMs; } catch (e) { return 0; } };
+
+/* 이 tty 위에서 도는 프로세스들 (pid 와 명령줄) */
+function procsOn(tty) {
+  const t = String(tty || '').replace(/^\\/dev\\//, '');
+  if (!t || t === '?' || t === '??') return [];
+  let out = '';
+  try { out = cp.execFileSync('ps', ['-t', t, '-o', 'pid=,args='], { encoding: 'utf8' }); } catch (e) { return []; }
+  return out.split('\\n').map((l) => {
+    const m = /^\\s*(\\d+)\\s+(.*)$/.exec(l);
+    return m ? { pid: Number(m[1]), args: m[2] } : null;
+  }).filter(Boolean);
+}
+
+/* pid → 그 claude 세션의 기록 파일 (Claude Code 가 남기는 sessions/<pid>.json) */
+function viaSessionFile(pid) {
+  let j;
+  try { j = JSON.parse(fs.readFileSync(path.join(cfg, 'sessions', pid + '.json'), 'utf8')); } catch (e) { return null; }
+  if (!j || !j.sessionId) return null;
+  const dir = path.join(root, slugOf(j.cwd || ARMUX_ARGS.cwd || ''));
+  const f = path.join(dir, j.sessionId + '.jsonl');
+  return exists(f) ? { file: f, at: Number(j.updatedAt || j.startedAt || 0) } : null;
+}
+
+/* pid → 명령줄에서 (--resume <경로> 또는 --session-id <아이디>) */
+function viaArgs(args) {
+  const r = /--resume[= ]([^\\s]+\\.jsonl)/.exec(args || '');
+  if (r && exists(r[1])) return { file: r[1], at: mtimeOf(r[1]) };
+  const s = /--session-id[= ]([0-9a-fA-F-]{36})/.exec(args || '');
+  if (s) {
+    const dir = path.join(root, slugOf(ARMUX_ARGS.cwd || ''));
+    const f = path.join(dir, s[1] + '.jsonl');
+    if (exists(f)) return { file: f, at: mtimeOf(f) };
+    // 작업 폴더를 모르면 모든 프로젝트 폴더에서 같은 이름을 찾는다
+    let dirs = [];
+    try { dirs = fs.readdirSync(root).map((d) => path.join(root, d)); } catch (e) { dirs = []; }
+    for (const d of dirs) {
+      const g = path.join(d, s[1] + '.jsonl');
+      if (exists(g)) return { file: g, at: mtimeOf(g) };
+    }
+  }
+  return null;
+}
+
+/* 가장 최근에 쓰인 기록 (마지막 수단) */
+function newest() {
+  const want = ARMUX_ARGS.cwd || '';
+  let dirs = [];
+  try { dirs = fs.readdirSync(root).map((d) => path.join(root, d)); } catch (e) { return null; }
+  const mine = want ? dirs.filter((d) => path.basename(d) === slugOf(want)) : [];
   let best = null;
-  for (const d of list) {
+  for (const d of (mine.length ? mine : dirs)) {
     let files = [];
     try { files = fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')); } catch (e) { continue; }
     for (const f of files) {
       const full = path.join(d, f);
       let st; try { st = fs.statSync(full); } catch (e) { continue; }
-      if (!best || st.mtimeMs > best.mtimeMs) best = { file: full, mtimeMs: st.mtimeMs, size: st.size };
+      if (!best || st.mtimeMs > best.at) best = { file: full, at: st.mtimeMs };
     }
   }
   return best;
-};
-const best = pick(mine.length ? mine : dirs);
-console.log(JSON.stringify(best ? { file: best.file, size: best.size, exact: mine.length > 0 } : {}));
+}
+
+let pick = null, via = '';
+const list = procsOn(ARMUX_ARGS.tty);
+const hits = [];
+for (const p of list) {
+  if (!/claude/i.test(p.args)) continue;
+  const a = viaSessionFile(p.pid);
+  if (a) { hits.push({ ...a, via: 'pid' }); continue; }
+  const b = viaArgs(p.args);
+  if (b) hits.push({ ...b, via: 'argv' });
+}
+if (hits.length) {
+  // 한 창에 여러 개가 걸리면(자식 프로세스 등) 가장 최근 것
+  hits.sort((x, y) => y.at - x.at);
+  pick = hits[0]; via = hits[0].via;
+}
+if (!pick && ARMUX_ARGS.hint && exists(ARMUX_ARGS.hint)) { pick = { file: ARMUX_ARGS.hint }; via = 'hook'; }
+if (!pick) { const n = newest(); if (n) { pick = n; via = 'mtime'; } }
+console.log(JSON.stringify(pick ? { file: pick.file, size: sizeOf(pick.file), via } : {}));
 `.trim();
-  return runScript(sessionId, script, { cwd: cwd || '' });
+  return runScript(sessionId, script, { cwd: cwd || '', tty: tty || '', hint: hint || '' });
 }
 
 module.exports = { read, find };

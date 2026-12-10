@@ -1,0 +1,114 @@
+/*
+ * "어느 대화를 보여 줄 것인가" 검사 — npm run test:chatpick
+ *
+ *   xvfb-run -a ./node_modules/.bin/electron --no-sandbox --disable-gpu scripts/test-chatpick.js
+ *
+ * 채팅 화면이 엉뚱한(옛) 대화를 여는 일이 있었다. 훅이 한 번 알려 준 기록 경로를
+ * 계속 들고 있었기 때문이다 — 그 창에서 claude 를 다시 켜거나, 훅이 안 붙은 세션이면
+ * 몇 주 전 대화가 열렸다. "가장 최근에 쓰인 파일" 도 답이 아니다. 한 서버에서 여러
+ * claude 가 동시에 돌면 남의 대화를 가리킨다.
+ *
+ * 그래서 판(창)의 tty 위에서 도는 claude 의 pid 를 찾고, Claude Code 가 pid 마다
+ * 남기는 sessions/<pid>.json 에서 sessionId 를 읽어 그 세션의 기록을 연다.
+ * 이 검사는 가짜 claude 프로세스와 가짜 기록을 만들어 그 길을 확인한다.
+ */
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { app, BrowserWindow, dialog } = require('electron');
+
+const CFG = fs.mkdtempSync(path.join(os.tmpdir(), 'armux-cfg-'));
+process.env.CLAUDE_CONFIG_DIR = CFG; // 가짜 ~/.claude
+process.env.ARMUX_NO_PROBE = '1';
+app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'armux-pick-')));
+dialog.showMessageBox = async () => ({ response: 1 });
+require(path.join(__dirname, '..', 'src', 'main', 'main.js'));
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let bad = 0;
+const ok = (name, pass, note) => {
+  if (!pass) bad++;
+  console.log(`${pass ? 'PASS' : 'FAIL'}  ${name}${note !== undefined ? '   [' + note + ']' : ''}`);
+};
+
+const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'armux-cwd-'));
+const SLUG = WORK.replace(/[^A-Za-z0-9]/g, '-');
+const PROJ = path.join(CFG, 'projects', SLUG);
+const OLD_ID = crypto.randomUUID(); // 훅이 예전에 알려 준 대화 (지금은 남의 것)
+const NEW_ID = crypto.randomUUID(); // 이 창에서 지금 도는 대화
+fs.mkdirSync(PROJ, { recursive: true });
+fs.mkdirSync(path.join(CFG, 'sessions'), { recursive: true });
+const line = (text) =>
+  JSON.stringify({ type: 'assistant', uuid: crypto.randomUUID(), timestamp: new Date().toISOString(),
+    message: { role: 'assistant', content: [{ type: 'text', text }] } }) + '\n';
+const OLD_FILE = path.join(PROJ, OLD_ID + '.jsonl');
+const NEW_FILE = path.join(PROJ, NEW_ID + '.jsonl');
+fs.writeFileSync(OLD_FILE, line('옛 대화입니다'));
+fs.writeFileSync(NEW_FILE, line('지금 이 창의 대화입니다'));
+// 옛 대화가 "가장 최근에 쓰인 파일" 이 되도록 시각을 더 늦춰 둔다 (고르면 안 된다)
+const later = new Date(Date.now() + 60000);
+fs.utimesSync(OLD_FILE, later, later);
+
+app.whenReady().then(async () => {
+  await sleep(1700);
+  const win = BrowserWindow.getAllWindows()[0];
+  const js = (c) => win.webContents.executeJavaScript(c, true).catch((e) => {
+    console.log('ERR', String((e && e.message) || e).slice(0, 140));
+    return null;
+  });
+  await js('createLocalGroup(); true');
+  await sleep(1800);
+
+  // 이 판의 tty 와, 그 tty 에서 도는 가짜 claude 의 pid 를 알아낸다
+  const ttyFile = path.join(WORK, 'tty.txt');
+  const pidFile = path.join(WORK, 'pid.txt');
+  await js(`(() => { api.ssh.write(activeLeaf().sessionId,
+    'tty > ${ttyFile}; (exec -a claude sleep 120) & echo $! > ${pidFile}' + String.fromCharCode(13)); return true })()`);
+  await sleep(1500);
+  const tty = fs.existsSync(ttyFile) ? fs.readFileSync(ttyFile, 'utf8').trim() : '';
+  const pid = fs.existsSync(pidFile) ? fs.readFileSync(pidFile, 'utf8').trim() : '';
+  ok('판의 tty 와 claude pid 를 잡았다', Boolean(tty && pid), `${tty} · ${pid}`);
+  // Claude Code 가 남기는 세션 기록 (pid → sessionId)
+  fs.writeFileSync(
+    path.join(CFG, 'sessions', pid + '.json'),
+    JSON.stringify({ pid: Number(pid), sessionId: NEW_ID, cwd: WORK, startedAt: Date.now(), updatedAt: Date.now() })
+  );
+
+  const find = async (args) => js(`api.claudechat.find(${JSON.stringify({ sessionId: null, ...args })}
+    .sessionId ? ${JSON.stringify(args)} : Object.assign(${JSON.stringify(args)}, { sessionId: activeLeaf().sessionId }))`);
+
+  // 1) 낡은 훅 경로가 있어도, 그 창에서 도는 세션을 연다 (사용자가 겪은 버그)
+  const r1 = await find({ cwd: WORK, tty, hint: OLD_FILE });
+  ok('그 창에서 도는 claude 의 대화를 고른다', r1 && r1.file === NEW_FILE && r1.via === 'pid', JSON.stringify(r1));
+  ok('낡은 훅 경로에 끌려가지 않는다', !r1 || r1.file !== OLD_FILE, JSON.stringify(r1 && r1.file));
+
+  // 2) tty 를 모르면 예전처럼 훅 경로를 쓴다
+  const r2 = await find({ cwd: WORK, tty: '', hint: OLD_FILE });
+  ok('tty 를 모르면 훅이 알려 준 것을 쓴다', r2 && r2.file === OLD_FILE && r2.via === 'hook', JSON.stringify(r2));
+
+  // 3) 아무 단서가 없으면 그 폴더에서 가장 최근 것
+  const r3 = await find({ cwd: WORK, tty: '', hint: '' });
+  ok('단서가 없으면 가장 최근 대화', r3 && r3.file === OLD_FILE && r3.via === 'mtime', JSON.stringify(r3));
+
+  // 4) 세션 기록이 없는 옛 버전: 명령줄의 --session-id 로도 찾는다
+  fs.unlinkSync(path.join(CFG, 'sessions', pid + '.json'));
+  const pid2File = path.join(WORK, 'pid2.txt');
+  await js(`(() => { api.ssh.write(activeLeaf().sessionId,
+    '(exec -a "claude --session-id ${NEW_ID}" sleep 120) & echo $! > ${pid2File}' + String.fromCharCode(13)); return true })()`);
+  await sleep(1200);
+  const r4 = await find({ cwd: WORK, tty, hint: OLD_FILE });
+  ok('명령줄의 --session-id 로도 찾는다', r4 && r4.file === NEW_FILE && r4.via === 'argv', JSON.stringify(r4));
+
+  // 뒷정리: 우리가 띄운 가짜 프로세스만 끈다
+  for (const f of [pidFile, pid2File]) {
+    try {
+      const p = Number(fs.readFileSync(f, 'utf8').trim());
+      if (p > 1) process.kill(p);
+    } catch (e) {
+      /* 이미 끝났으면 그만 */
+    }
+  }
+  console.log(bad ? `${bad} 건 실패` : '모두 통과');
+  app.exit(bad ? 1 : 0);
+});

@@ -59,9 +59,10 @@ app.whenReady().then(async () => {
 
   const checkFit = async (label) => {
     // 배치가 정돈되는 데 한 박자 걸린다(판마다 크기 감시가 한 번 더 돈다) — 잠깐 기다려 준다
+    // (느린 기계에서는 셋째 판이 한 박자 늦게 맞춰져서, 넉넉히 기다린다)
     let rep = [];
     let pass = false;
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 24; i++) {
       rep = await fitReport();
       pass = rep.every((r) => r.over <= 0.5 && r.over > -r.cell - 0.5);
       if (pass) break;

@@ -191,6 +191,7 @@ window.ClaudeChat = (function () {
     let loadingOlder = false;
     let lastChangeAt = Date.now();
     let pollEvery = POLL_FAST;
+    const RESOLVE_EVERY = 20000; // 어느 대화를 보여 줄지 다시 확인하는 주기
     const FIRST = 20; // 열 때 먼저 그리는 개수
     const MORE = 30; // 위로 올릴 때 더 가져오는 개수
     let timer = null;
@@ -285,10 +286,22 @@ window.ClaudeChat = (function () {
         const d = document.createElement('details');
         d.className = `ccv-result${b.error ? ' ccv-err' : ''}`;
         const sm = document.createElement('summary');
-        const first = String(b.text || '').split('\n')[0].slice(0, 100);
-        sm.textContent = `${b.error ? '오류' : '결과'}${first ? ` · ${first}` : ''}`;
+        const text = String(b.text || '');
+        const lines = text ? text.split('\n').length : 0;
+        // 접힌 줄: "▸ 결과 · 42줄"  +  첫 줄 미리보기 (넘치면 … 로 자른다)
+        const label = document.createElement('span');
+        label.className = 'ccv-res-label';
+        label.textContent = `${b.error ? '▸ 오류' : '▸ 결과'}${lines > 1 ? ` · ${lines}줄` : ''}`;
+        const peek = document.createElement('span');
+        peek.className = 'ccv-res-peek';
+        peek.textContent = text.split('\n')[0].slice(0, 200);
+        sm.append(label, peek);
+        d.addEventListener('toggle', () => {
+          label.textContent = `${d.open ? '▾' : '▸'} ${b.error ? '오류' : '결과'}${lines > 1 ? ` · ${lines}줄` : ''}`;
+          peek.classList.toggle('hidden', d.open);
+        });
         const pre = document.createElement('pre');
-        pre.textContent = b.text;
+        pre.textContent = text;
         d.append(sm, pre);
         return d;
       }
@@ -360,6 +373,26 @@ window.ClaudeChat = (function () {
       blocks.className = 'ccv-blocks';
       for (const b of it.blocks) blocks.appendChild(blockEl(b));
       msg.appendChild(blocks);
+      /*
+       * 답 한 덩이를 통째로 복사하는 단추 (웹 Claude 처럼 평소에는 숨어 있다).
+       * 글만 담는다 — 도구 호출·결과는 사람이 옮겨 쓸 글이 아니다.
+       */
+      const plain = it.blocks.filter((b) => b.t === 'text' || b.t === 'cmd').map((b) => b.text).join('\n\n');
+      if (it.role === 'assistant' && plain.trim()) {
+        const acts = document.createElement('div');
+        acts.className = 'ccv-acts';
+        const copy = document.createElement('button');
+        copy.className = 'ccv-act';
+        copy.textContent = '복사';
+        copy.title = '이 답을 클립보드로';
+        copy.addEventListener('click', () => {
+          api.util.clipboardWrite(plain);
+          copy.textContent = '복사됨';
+          setTimeout(() => { copy.textContent = '복사'; }, 1200);
+        });
+        acts.appendChild(copy);
+        msg.appendChild(acts);
+      }
       host.appendChild(msg);
     }
 
@@ -402,6 +435,7 @@ window.ClaudeChat = (function () {
     }
 
     let inFlight = false;
+    let resolvedAt = 0; // 마지막으로 "어느 대화인가" 를 서버에 물어본 시각
 
     async function tick() {
       if (dead || inFlight) return; // 앞 요청이 아직 안 끝났으면 겹쳐 보내지 않는다
@@ -417,30 +451,61 @@ window.ClaudeChat = (function () {
          */
         const key = opts.paneKey ? opts.paneKey() : null;
         const hookedNow = (opts.transcript && opts.transcript()) || '';
+        let paneChanged = false;
         if (key && paneKey && key !== paneKey) {
           paneKey = key;
+          paneChanged = true;
+          // 훅이 아는 창이면 곧바로 갈아타고(빠른 길), 아래에서 다시 확인한다
           if (hookedNow && hookedNow !== file) switchTo(hookedNow);
         } else if (!paneKey) {
           paneKey = key;
         } else if (hookedNow && file && hookedNow !== file && !switchedByUser) {
-          // 같은 창인데 기록이 바뀌었다 = claude 를 다시 켰다
+          // 같은 창인데 훅이 다른 기록을 알려 왔다 = claude 를 다시 켰다
           switchTo(hookedNow);
         }
 
-        if (!file) {
-          const hooked = hookedNow;
-          if (hooked) file = hooked;
-          else {
-            const found = await api.claudechat.find({ sessionId: sid, cwd: opts.cwd ? opts.cwd() : '' });
-            if (!found || !found.file) {
-              empty.textContent = found && found.error === 'no-node'
-                ? '이 서버에서 node 를 찾지 못해 대화 기록을 읽을 수 없습니다.'
-                : 'Claude 대화 기록을 찾지 못했습니다. 이 판에서 claude 를 한 번 실행하면 보입니다.';
-              return;
-            }
-            file = found.file;
-          }
+        /*
+         * 어느 대화를 보여 줄 것인가는 서버의 프로세스에게 묻는다.
+         * 훅 경로는 한 번 기억하면 낡지 않아서, claude 를 다시 켜거나 훅이 안 붙은
+         * 세션이면 옛 대화가 계속 열렸다. 한 서버에서 여러 claude 가 돌 때는
+         * "가장 최근 파일" 도 남의 대화를 가리킨다.
+         */
+        /*
+         * 훅이 알려 준 경로가 있으면 일단 그것으로 먼저 그린다(바로 보이는 쪽이 낫다).
+         * 맞는지는 곧바로(다음 1.5초 안에) 서버에 확인해서, 다르면 갈아탄다.
+         */
+        if (!file && hookedNow) {
+          file = hookedNow;
           title.title = file;
+          resolvedAt = Date.now() - RESOLVE_EVERY + 1500;
+        }
+
+        if (!file || paneChanged || (!switchedByUser && Date.now() - resolvedAt > RESOLVE_EVERY)) {
+          resolvedAt = Date.now();
+          const found = await api.claudechat.find({
+            sessionId: sid,
+            cwd: opts.cwd ? opts.cwd() : '',
+            tty: opts.tty ? opts.tty() : '',
+            hint: hookedNow
+          });
+          if (dead) return;
+          if (found && found.file) {
+            if (!file) {
+              file = found.file;
+              title.title = file;
+            } else if (found.file !== file && !switchedByUser && found.via !== 'mtime') {
+              /*
+               * 바뀌었으면 갈아탄다 — 단, 근거가 "가장 최근 파일" 뿐일 때는 두지 않는다.
+               * 그 근거는 옆 창에서 도는 남의 대화를 가리킬 수 있기 때문이다.
+               */
+              switchTo(found.file);
+            }
+          } else if (!file) {
+            empty.textContent = found && found.error === 'no-node'
+              ? '이 서버에서 node 를 찾지 못해 대화 기록을 읽을 수 없습니다.'
+              : 'Claude 대화 기록을 찾지 못했습니다. 이 판에서 claude 를 한 번 실행하면 보입니다.';
+            return;
+          }
         }
         /*
          * 처음에는 "최근 몇 개" 만 가져와 바로 그린다.
