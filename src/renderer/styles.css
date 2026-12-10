@@ -4177,54 +4177,6 @@ html:not(.ui-light) .ccv-user .ccv-blocks { background: #1d2c40; }
 .ccv-more.hidden { display: none; }
 
 /* 채팅: 지금 Claude 가 일하는 중이라는 줄 (터미널의 상태줄을 그대로 비춘다) */
-.ccv-work {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 7px 16px;
-  border-top: 1px solid var(--border);
-  background: var(--chrome-2);
-  font-size: 12px;
-  color: var(--fg);
-  flex: none;
-}
-.ccv-work.hidden { display: none; }
-.ccv-work-dot {
-  flex: none;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: #d8a657;
-  box-shadow: 0 0 0 0 rgba(216, 166, 87, 0.6);
-  animation: ccv-pulse 1.4s ease-out infinite;
-}
-@keyframes ccv-pulse {
-  0% { box-shadow: 0 0 0 0 rgba(216, 166, 87, 0.55); opacity: 1; }
-  70% { box-shadow: 0 0 0 7px rgba(216, 166, 87, 0); opacity: 0.75; }
-  100% { box-shadow: 0 0 0 0 rgba(216, 166, 87, 0); opacity: 1; }
-}
-.ccv-work-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
-  color: #d8a657;
-}
-.ccv-work-stop {
-  flex: none;
-  height: 22px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--fg-dim);
-  font-size: 11px;
-  cursor: pointer;
-}
-.ccv-work-stop:hover { color: var(--fg); border-color: var(--danger); }
 
 /* 파일 뷰어 안에서 바로 보는 화면 (PDF · HTML 미리보기) */
 .fv-web {
@@ -4242,12 +4194,59 @@ html:not(.ui-light) .ccv-user .ccv-blocks { background: #1d2c40; }
  */
 .pane-tools button.hidden { display: none; }
 
-/* 채팅 상태줄: 끝남 / 중단됨 (작업 중은 노란 점, 끝나면 색만 바뀐다) */
-.ccv-work.ccv-done .ccv-work-dot { background: var(--ok); animation: none; box-shadow: none; }
-.ccv-work.ccv-done .ccv-work-text { color: var(--ok); }
-.ccv-work.ccv-cancel .ccv-work-dot { background: var(--fg-dim); animation: none; box-shadow: none; }
-.ccv-work.ccv-cancel .ccv-work-text { color: var(--fg-dim); }
+/*
+ * 대화 끝에 붙는 "지금 상태" 줄 (웹 Claude 와 같은 자리).
+ * 따로 띠를 만들지 않고 말풍선과 같은 흐름·같은 너비 안에 둔다.
+ */
+.ccv-work.hidden { display: none; }
+.ccv-work-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  color: var(--fg-dim);
+}
+.ccv-work-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #d8a657;
+  animation: ccv-pulse 1.4s ease-out infinite;
+}
+@keyframes ccv-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(216, 166, 87, 0.55); opacity: 1; }
+  70% { box-shadow: 0 0 0 7px rgba(216, 166, 87, 0); opacity: 0.7; }
+  100% { box-shadow: 0 0 0 0 rgba(216, 166, 87, 0); opacity: 1; }
+}
+.ccv-work-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: #d8a657;
+}
+.ccv-work-stop {
+  flex: none;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.ccv-work-stop:hover { color: var(--fg); border-color: var(--danger); }
 .ccv-work-stop.hidden { display: none; }
+
+/* 끝남 / 중단됨 — 색만 바꿔 조용히 남긴다 */
+.ccv-work.ccv-done .ccv-work-dot { background: var(--ok); animation: none; }
+.ccv-work.ccv-done .ccv-work-text { color: var(--ok); }
+.ccv-work.ccv-cancel .ccv-work-dot { background: var(--fg-dim); animation: none; }
+.ccv-work.ccv-cancel .ccv-work-text { color: var(--fg-dim); }
 
 /* 채팅: 메시지 시각 · 슬래시 명령 · 보낼 수 없는 상태 */
 .ccv-who { display: flex; align-items: baseline; gap: 6px; }

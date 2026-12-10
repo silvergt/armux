@@ -447,11 +447,31 @@ function resolveCredentials({ hostId, credId, profile }) {
 /** 로컬 터미널 세션 — 이 PC 의 셸을 PTY 로 띄운다. 데이터는 ssh:* 채널을 그대로 쓴다. */
 ipcMain.handle('local:spawn', (e, { size }) => {
   const sessionId = ssh.openLocal(size, {
-    onReady: (id) => send('ssh:ready', { id }),
+    onReady: (id) => {
+      send('ssh:ready', { id });
+      /*
+       * 로컬 판에도 관찰기를 붙인다.
+       *
+       * 예전에는 SSH 판에만 붙였다. 그래서 로컬 판은 "지금 무엇이 돌고 있는지" 를
+       * 훅 신호로만 알았고, 그 신호가 낡으면(Claude 를 Ctrl+C 로 끄는 등 끝 신호가
+       * 오지 않는 경우) 아무것도 안 하는데 스피너가 영영 돌았다.
+       * 관찰기는 셸 프롬프트로 돌아온 것을 보고 상태를 바로잡아 준다.
+       * (윈도우는 이 관찰기가 POSIX 셸을 쓰므로 붙이지 않는다)
+       */
+      if (process.platform !== 'win32' && !process.env.ARMUX_NO_PROBE) {
+        paneprobe.start(id, (sid, st) => send('pane:state', { id: sid, ...st }));
+      }
+    },
     onData: (id, data) => send('ssh:data', { id, data: new Uint8Array(Buffer.from(data, 'utf8')) }),
     // info.clean === true 면 사용자가 끝낸 것 — 자동 재접속 대상이 아니다
-    onExit: (id, info) => send('ssh:exit', { id, ...(info || {}) }),
-    onError: (id, message, info) => send('ssh:error', { id, message, ...(info || {}) })
+    onExit: (id, info) => {
+      paneprobe.stop(id);
+      send('ssh:exit', { id, ...(info || {}) });
+    },
+    onError: (id, message, info) => {
+      paneprobe.stop(id);
+      send('ssh:error', { id, message, ...(info || {}) });
+    }
   });
   return { sessionId };
 });
@@ -467,7 +487,10 @@ ipcMain.handle('ssh:connect', (e, { hostId, credId, profile, size }) => {
     onReady: (id) => {
       send('ssh:ready', { id });
       // 이 판에서 무엇이 돌고 있는지 서버에 직접 물어보는 관찰기를 붙인다.
-      paneprobe.start(id, (sid, st) => send('pane:state', { id: sid, ...st }));
+      // (ARMUX_NO_PROBE 는 화면 동작만 따로 시험할 때 쓰는 스위치다)
+      if (!process.env.ARMUX_NO_PROBE) {
+        paneprobe.start(id, (sid, st) => send('pane:state', { id: sid, ...st }));
+      }
     },
     onData: (id, data) => send('ssh:data', { id, data: new Uint8Array(data) }),
     // info.clean === true 면 사용자가 끝낸 것 — 자동 재접속 대상이 아니다

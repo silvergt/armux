@@ -424,6 +424,16 @@ function isLocal(sessionId) {
   return Boolean(s && s.local);
 }
 
+/**
+ * 로컬 터미널의 셸 프로세스 번호 (원격 세션은 0).
+ * 관찰기가 "이 판의 tty" 를 찾을 때 쓴다 — 원격은 sshd 를 거슬러 찾지만
+ * 로컬에는 sshd 가 없어서, 우리가 띄운 셸의 pid 를 그대로 알려 줘야 한다.
+ */
+function shellPid(sessionId) {
+  const s = sessions.get(sessionId);
+  return s && s.local && s.term ? s.term.pid || 0 : 0;
+}
+
 /** 현재 열려 있는 터미널 세션 수 */
 function count() {
   return sessions.size;
@@ -449,6 +459,6 @@ function forwardOut(sessionId, remoteHost, remotePort, srcHost, srcPort) {
   });
 }
 
-module.exports = { open, openLocal, exec, execStream, write, resize, close, closeAll, count, isLocal,
+module.exports = { open, openLocal, exec, execStream, write, resize, close, closeAll, count, isLocal, shellPid,
   forwardOut
 };

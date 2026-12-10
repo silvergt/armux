@@ -2062,6 +2062,25 @@ function classifyPane(leaf, pane) {
   // 훅이 아는 창(Claude 계열)은 훅이 정한다. 이름이 무엇이든 상관없다 —
   // 신호가 온다는 사실 자체가 "여기는 에이전트" 라는 표시다.
   // (에이전트는 작업 중에 자식 셸을 띄우므로, 반드시 사슬 규칙보다 먼저 본다.)
+  /*
+   * 낡은 "작업 중" 훅은 스스로 풀리게 한다.
+   *
+   * Claude 가 Ctrl+C 나 창 닫기로 끝나면 끝남 훅이 오지 않는다. 관찰기가 도는 판은
+   * 셸 프롬프트를 보고 바로잡지만, 관찰기가 못 도는 판에서는 그 'busy' 가 영영 남아
+   * 아무것도 안 하는데 스피너가 돌았다. 그래서 세 가지가 모두 조용하면 푼다 —
+   * 훅 소식도, 화면의 작업 상태줄도, 터미널 출력도 한참 없었을 때.
+   */
+  if (sig === 'busy') {
+    const quietFor = (t) => !t || Date.now() - t > HOOK_BUSY_STALE_MS;
+    // 훅을 받은 시각을 아는 경우에만 푼다 — 모르면 섣불리 끄지 않는다
+    const hookAt = leaf.hookAtByPane[pane.id];
+    if (hookAt && quietFor(hookAt) && quietFor(leaf.screenBusyAt) && quietFor(leaf.lastOutputAt)) {
+      delete leaf.hookByPane[pane.id];
+      delete leaf.hookAtByPane[pane.id];
+      return 'idle';
+    }
+  }
+
   if (sig || CMD_AGENT.has(effective) || CMD_AGENT.has(cmd)) {
     /*
      * 에이전트는 "지금 화면에 작업 상태줄(esc to interrupt)이 있는가" 로 판정한다.
@@ -2194,6 +2213,12 @@ function evaluatePanes(leaf) {
  * 모르면 표시하지 않는 쪽이 맞다. 소식이 돌아오면 다음 틱에 다시 켜진다.
  */
 const PROBE_STALE_MS = 15000;
+/*
+ * "작업 중" 훅을 이만큼 아무 소식 없이 들고 있었으면 낡은 것으로 본다.
+ * 진짜로 오래 생각하는 중이면 화면의 작업 상태줄이나 출력이 계속 갱신되므로
+ * 여기에 걸리지 않는다.
+ */
+const HOOK_BUSY_STALE_MS = 3 * 60 * 1000;
 
 function dropStaleProbes() {
   const now = Date.now();

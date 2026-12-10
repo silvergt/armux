@@ -60,8 +60,10 @@ const probes = new Map(); // sessionId -> { stopped, timer, onState, cancel, las
  *   W <pane> <1|0>                             에이전트 창의 화면에 작업 상태줄이 있는지
  *   E                                          블록 끝
  */
-function script() {
+function script(shellPid) {
   return `
+ARMUX_SHPID=${shellPid || ''}
+
 sshd_pid() {
   p=$PPID
   i=0
@@ -77,7 +79,13 @@ sshd_pid() {
 }
 
 # 이 SSH 연결의 sshd 아래에서 pts 를 가진 자식 = 이 판의 셸. "<pid> <tty>" 를 준다.
+# 로컬 터미널에는 sshd 가 없다 — 앱이 띄운 셸의 pid 를 받아 그 tty 를 바로 쓴다.
 find_shell() {
+  if [ -n "$ARMUX_SHPID" ]; then
+    ps -o pid=,tty= -p "$ARMUX_SHPID" 2>/dev/null |
+      awk '$2 ~ /^(pts|ttys)/ { print $1, $2; exit }'
+    return 0
+  fi
   s=$(sshd_pid) || return 1
   ps -A -o pid=,ppid=,tty= 2>/dev/null |
     awk -v p="$s" '$2 == p && $3 ~ /^(pts|ttys)/ { print $1, $3; exit }'
@@ -193,13 +201,40 @@ ppid_of() {
 # 스피너가 아예 켜지지 않았다. 클라이언트 pid 의 조상을 거슬러 올라가 이 셸이 나오면
 # 그 세션이다 — pty 가 몇 겹이든 상관없다.
 tmux_session_of() {
-  tmux list-clients -F '#{client_pid} #{session_name}' 2>/dev/null | while read -r CP SN; do
+  tmux $TARGS list-clients -F '#{client_pid} #{session_name}' 2>/dev/null | while read -r CP SN; do
     p="$CP"; i=0
     while [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null && [ "$i" -lt 12 ]; do
       if [ "$p" = "$1" ]; then echo "$SN"; break; fi
       p=$(ppid_of "$p"); i=$((i + 1))
     done
   done | head -n 1
+}
+
+# 이 판이 보고 있는 tmux 가 기본 소켓이 아닐 수 있다 (tmux -L 이름 / tmux -S 경로).
+# 그 경우 그냥 'tmux list-clients' 로는 다른 서버를 물어보게 되어 아무것도 못 찾는다.
+# 셸의 포그라운드가 tmux 클라이언트이면 그 명령줄에서 소켓 옵션을 그대로 가져온다.
+tmux_args_of_shell() {
+  [ -n "$SHPID" ] || return 0
+  if [ "$USE_PROC" = 1 ]; then
+    G=$(awk '{ n = index($0, ") "); split(substr($0, n + 2), a, " "); print a[6] }' \
+      "/proc/$SHPID/stat" 2>/dev/null)
+    [ -n "$G" ] && [ "$G" -gt 0 ] 2>/dev/null || return 0
+    CMD=$(tr '\\0' ' ' < "/proc/$G/cmdline" 2>/dev/null)
+  else
+    CMD=$(ps -t "$TTY" -o stat=,args= 2>/dev/null | awk '$1 ~ /\\+/ { $1 = ""; print; exit }')
+  fi
+  case "$CMD" in
+    'tmux '*|*'/tmux '*) ;;
+    *) return 0 ;;
+  esac
+  set -- $CMD
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -L) shift; [ -n "$1" ] && echo "-L $1"; return 0 ;;
+      -S) shift; [ -n "$1" ] && echo "-S $1"; return 0 ;;
+    esac
+    shift
+  done
 }
 
 SH=$(find_shell 2>/dev/null)
@@ -212,17 +247,18 @@ while [ "$n" -lt ${LOOP_ITERS} ]; do
     SH=$(find_shell 2>/dev/null); SHPID=\${SH%% *}; TTY=\${SH##* }
   fi
   SESS=""
+  TARGS=$(tmux_args_of_shell 2>/dev/null)
   [ -n "$SHPID" ] && SESS=$(tmux_session_of "$SHPID")
   if [ -z "$SESS" ] && [ -n "$TTY" ]; then
     # client_pid 를 모르는 옛 tmux 를 위한 예비: tty 로 대조
-    SESS=$(tmux list-clients -F '#{client_tty} #{session_name}' 2>/dev/null |
+    SESS=$(tmux $TARGS list-clients -F '#{client_tty} #{session_name}' 2>/dev/null |
       awk -v t="/dev/$TTY" '$1 == t { print $2; exit }')
   fi
   echo B
   if [ -n "$SESS" ]; then
     echo "M tmux $SESS"
     # 창 목록과 "tty pid" 짝을 한 번의 조회로 같이 얻는다
-    PANES=$(tmux list-panes -s -t "$SESS" \
+    PANES=$(tmux $TARGS list-panes -s -t "$SESS" \
       -F '#{pane_id} #{window_index} #{window_active} #{pane_tty} #{pane_pid} #{pane_current_command}' 2>/dev/null)
     echo "$PANES" | awk 'NF >= 6 { c = $6; for (i = 7; i <= NF; i++) c = c " " $i; print "P", $1, $2, $3, $4, c }'
     if [ "$USE_PROC" = 1 ]; then
@@ -236,7 +272,7 @@ while [ "$n" -lt ${LOOP_ITERS} ]; do
     # 안 보이는 창까지 볼 수 있다. 창 하나에 3ms 쯤 든다.
     for PID_ in $(echo "$PANES" | awk '$6 ~ /^(claude|codex)$/ { print $1 }'); do
       # 상태줄: "✶ Working… (2s · …)" / "✻ …(esc to interrupt)" / Codex "• Working (3s • esc…)"
-      SCR=$(tmux capture-pane -p -t "$PID_" 2>/dev/null)
+      SCR=$(tmux $TARGS capture-pane -p -t "$PID_" 2>/dev/null)
       # 경과 시간은 "(2s" → "(3m 22s" → "(1h 2m 3s" 로 길어진다. 초만 보면 1분 뒤에 놓친다.
       if printf '%s\\n' "$SCR" | tail -15 | grep -qE '(…|\\.\\.\\.) ?\\(([0-9]+h ?)?([0-9]+m ?)?[0-9]+s\\b|Working(…|\\.\\.\\.)? ?\\(([0-9]+h ?)?([0-9]+m ?)?[0-9]+s\\b|\\(esc to interrupt'; then
         echo "W $PID_ 1"
@@ -440,7 +476,13 @@ function run(sessionId, force) {
 
   try {
     // 원격이 스스로 끝나므로 여기 시간제한은 그보다 넉넉하게 둔 안전망일 뿐이다
-    p.cancel = ssh.execStream(sessionId, script(), (LOOP_ITERS * INTERVAL_SEC + 60) * 1000, onData, onClose);
+    p.cancel = ssh.execStream(
+      sessionId,
+      script(ssh.shellPid ? ssh.shellPid(sessionId) : 0),
+      (LOOP_ITERS * INTERVAL_SEC + 60) * 1000,
+      onData,
+      onClose
+    );
   } catch (e) {
     onClose();
   }

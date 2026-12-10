@@ -243,7 +243,28 @@ app.whenReady().then(async () => {
       const d = mk(); d.hookByPane['#direct']='busy'; evaluatePanes(d); agentInterrupted(d);
       return { before, visCleared, hidKept, stillBusy, alerted, after, direct: d.busy, directAlert: d.alert };
     })()`, true);
+  // 끝남 훅을 못 받고 남은 'busy' 는 한참 조용하면 스스로 풀려야 한다 (스피너가 영영 도는 버그)
+  const stale = await win.webContents.executeJavaScript(
+    `(()=>{
+      const mk = () => ({ id:'S', mode:'terminal', alert:false, busy:false, screenBusyAt:0, lastOutputAt:0,
+        wasThinking:false, hookByPane:Object.create(null), hookAtByPane:Object.create(null),
+        paneWas:Object.create(null), probe:null });
+      const OLD = Date.now() - 10 * 60 * 1000; // 10분 전
+      // 훅도, 화면도, 출력도 한참 조용 → 풀린다
+      const a = mk(); a.hookByPane['#direct']='busy'; a.hookAtByPane['#direct']=OLD;
+      evaluatePanes(a);
+      // 방금 받은 훅은 그대로 작업 중
+      const b = mk(); b.hookByPane['#direct']='busy'; b.hookAtByPane['#direct']=Date.now();
+      evaluatePanes(b);
+      // 훅은 오래됐지만 터미널이 방금까지 뭔가 뱉고 있었다면 건드리지 않는다
+      const c = mk(); c.hookByPane['#direct']='busy'; c.hookAtByPane['#direct']=OLD; c.lastOutputAt=Date.now();
+      evaluatePanes(c);
+      return { old: a.busy, oldHook: !!a.hookByPane['#direct'], fresh: b.busy, noisy: c.busy };
+    })()`, true);
   const evChecks = [
+    ['★ 오래 조용한 busy 훅은 스스로 풀린다 (스피너 멈춤)', stale.old === false && stale.oldHook === false],
+    ['방금 온 busy 훅은 그대로 작업 중', stale.fresh === true],
+    ['훅이 오래돼도 출력이 있으면 작업 중을 지킨다', stale.noisy === true],
     ['★ ESC 를 누르면 보이는 창의 busy 훅이 내려간다', esc.before === true && esc.visCleared],
     ['★ 안 보이는 창의 busy 는 건드리지 않는다 (판은 아직 작업 중)', esc.hidKept && esc.stillBusy],
     ['내가 끊은 것이니 느낌표는 안 올린다', esc.alerted === false],

@@ -147,18 +147,25 @@ window.ClaudeChat = (function () {
      *   "✻ Envisioning… (30s · ↓ 2.6k tokens · thinking more)"
      * 채팅만 보고 있어도 지금 일하는 중인지, 얼마나 됐는지 바로 알 수 있어야 한다.
      */
+    /*
+     * 따로 띠를 만들지 않고 대화의 맨 끝에 붙인다 — 웹 Claude 와 같은 구조다.
+     * 말풍선들과 같은 흐름·같은 너비 안에 있어야 "지금 여기까지 왔다" 가 자연스럽다.
+     */
     const work = document.createElement('div');
-    work.className = 'ccv-work hidden';
+    work.className = 'ccv-msg ccv-assistant ccv-work hidden';
+    const workRow = document.createElement('div');
+    workRow.className = 'ccv-work-row';
     const workDot = document.createElement('span');
     workDot.className = 'ccv-work-dot';
     const workText = document.createElement('span');
     workText.className = 'ccv-work-text';
     const workStop = document.createElement('button');
     workStop.className = 'ccv-work-stop';
-    workStop.textContent = 'Esc 중단';
-    workStop.title = '지금 작업을 끊습니다';
+    workStop.textContent = '중단';
+    workStop.title = '지금 작업을 끊습니다 (Esc)';
     workStop.addEventListener('click', () => opts.write('\x1b'));
-    work.append(workDot, workText, workStop);
+    workRow.append(workDot, workText, workStop);
+    work.appendChild(workRow);
 
     /* ------------------------------- 입력창 ------------------------------- */
     const foot = document.createElement('div');
@@ -172,7 +179,8 @@ window.ClaudeChat = (function () {
     send.textContent = '전송';
     foot.append(ta, send);
 
-    root.append(head, log, newBtn, work, ask, foot);
+    log.appendChild(work); // 대화의 맨 끝 (새 글이 오면 다시 끝으로 옮긴다)
+    root.append(head, log, newBtn, ask, foot);
 
     /* ------------------------------- 상태 -------------------------------- */
     let file = null;
@@ -214,6 +222,7 @@ window.ClaudeChat = (function () {
       pendingThinking.length = 0;
       lastRole = null;
       for (const it of all) addItem(it);
+      log.appendChild(work);
       if (toBottom) log.scrollTop = log.scrollHeight;
     }
 
@@ -361,6 +370,7 @@ window.ClaudeChat = (function () {
       if (empty.parentNode) empty.remove();
       if (!more.parentNode) log.insertBefore(more, log.firstChild);
       for (const it of newItems) addItem(it);
+      log.appendChild(work); // 살아 있는 줄은 늘 맨 끝
       items = items.concat(newItems);
       if (stick) {
         log.scrollTop = log.scrollHeight;
@@ -547,10 +557,22 @@ window.ClaudeChat = (function () {
         : '터미널이 연결되어 있지 않아 보낼 수 없습니다';
       foot.classList.toggle('ccv-off', !ready);
       syncAsk(waiting);
+      const live = syncWorking(busy); // 지금 정말 일하는 중인가 (상태줄까지 보고 판단한 값)
+      /*
+       * 머리줄의 상태 글자는 대화 끝의 상태 줄이 화면 밖으로 밀렸을 때만 쓴다.
+       * 둘 다 보이면 같은 말이 두 번 뜬다 (웹 Claude 에는 머리줄 표시가 없다).
+       */
       if (waiting) setState('응답 대기 중', 'wait');
-      else if (busy) setState('작업 중…', 'busy');
+      else if (live && !workInView()) setState('작업 중…', 'busy');
       else setState('', '');
-      syncWorking(busy);
+    }
+
+    /** 대화 끝의 상태 줄이 지금 눈에 보이는가 */
+    function workInView() {
+      if (work.classList.contains('hidden') || !work.isConnected) return false;
+      const a = work.getBoundingClientRect();
+      const b = log.getBoundingClientRect();
+      return a.bottom > b.top + 4 && a.top < b.bottom - 4;
     }
 
     /*
@@ -581,9 +603,13 @@ window.ClaudeChat = (function () {
       return m ? m[0].trim() : '';
     }
 
+    /** 상태 줄을 갱신하고, 지금 일하는 중인지 돌려준다 */
     function syncWorking(busyHint) {
       const line = (opts.workingLine && opts.workingLine()) || '';
       const busy = Boolean(line || busyHint);
+
+      const stick = atBottom();
+      const after = () => { if (stick) log.scrollTop = log.scrollHeight; };
 
       if (busy) {
         if (!turnStart) turnStart = Date.now();
@@ -593,7 +619,8 @@ window.ClaudeChat = (function () {
         work.classList.remove('ccv-done', 'ccv-cancel');
         workStop.classList.remove('hidden');
         workText.textContent = line || '작업 중…';
-        return;
+        after();
+        return true;
       }
 
       // 방금 끝났다 — 어떻게 끝났는지 적는다
@@ -608,7 +635,7 @@ window.ClaudeChat = (function () {
 
       if (!lastResult) {
         work.classList.add('hidden');
-        return;
+        return false;
       }
       work.classList.remove('hidden');
       work.classList.toggle('ccv-done', lastResult.kind === 'done');
@@ -617,6 +644,8 @@ window.ClaudeChat = (function () {
       const span = fmtSpan(lastResult.ms);
       const tok = lastResult.tokens ? ` · ${lastResult.tokens}` : '';
       workText.textContent = lastResult.kind === 'done' ? `✓ 완료 · ${span}${tok}` : `⨯ 중단됨 · ${span}${tok}`;
+      after();
+      return false;
     }
 
     /* -------------------------------- 보내기 ------------------------------- */

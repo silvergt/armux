@@ -13,9 +13,13 @@ const fs = require('fs');
 const path = require('path');
 const { app, BrowserWindow, dialog } = require('electron');
 
+// 이 검사는 화면 동작을 보는 것이라, 서버 관찰기가 끼어들어 상태를 덮어쓰지 않게 끈다
+process.env.ARMUX_NO_PROBE = '1';
+
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'armux-ccv-')));
 dialog.showMessageBox = async () => ({ response: 1 });
 require(path.join(__dirname, '..', 'src', 'main', 'main.js'));
+
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let bad = 0;
@@ -195,6 +199,34 @@ app.whenReady().then(async () => {
     return { 보임: !e.classList.contains('hidden'), 글: r.querySelector('.ccv-work-text').textContent } })()`);
   ok('작업 중이면 그 줄이 채팅에도 뜬다', w.보임 && w.글.includes('Envisioning') && w.글.includes('30s'), JSON.stringify(w));
   ok('남은 정보(토큰 수)도 그대로 보인다', w.글.includes('2.6k tokens'), JSON.stringify(w.글));
+
+  // 웹 Claude 와 같은 자리 — 따로 띠를 만들지 않고 대화의 맨 끝에 붙는다
+  // (앞 검사에서 올라간 "응답 대기" 를 내려, 순수한 작업 중 상태로 본다)
+  await js(`(() => { const l = activeLeaf();
+    l.alert = false; l.hookByPane = { '%1': 'busy', '%2': 'busy' };
+    l.term.write('\\r\\n\\u273b Envisioning\\u2026 (31s \\u00b7 \\u2193 2.6k tokens)\\r\\n');
+    return true })()`);
+  await sleep(900);
+  const place = await js(`(() => { const r = activeLeaf().chat.el;
+    const e = r.querySelector('.ccv-work'), log = r.querySelector('.ccv-log');
+    const a = e.getBoundingClientRect(), b = log.getBoundingClientRect();
+    return { 대화안: log.contains(e), 맨끝: log.lastElementChild === e,
+      입력창밖: !r.querySelector('.ccv-foot').contains(e),
+      안쪽: a.top >= b.top - 1 && a.bottom <= b.bottom + 1,
+      머리줄: r.querySelector('.ccv-state').textContent } })()`);
+  ok('상태 줄이 대화의 맨 끝에 붙는다 (띠가 아니라)',
+    place.대화안 && place.맨끝 && place.입력창밖 && place.안쪽, JSON.stringify(place));
+  ok('같은 말이 머리줄에 겹쳐 뜨지 않는다', place.머리줄 === '', JSON.stringify(place.머리줄));
+  // 위로 올려 상태 줄이 화면 밖으로 나가면, 그때는 머리줄이 알려 준다
+  // (대화가 짧아 스크롤이 생기지 않으므로, 잠시 창을 좁혀 밀려나게 만든다)
+  const away = await js(`(async () => { const r = activeLeaf().chat.el, log = r.querySelector('.ccv-log');
+    const keep = log.style.cssText;
+    log.style.flex = 'none'; log.style.height = '60px'; log.scrollTop = 0;
+    activeLeaf().chat.sync(); await new Promise(f => setTimeout(f, 60));
+    const t = r.querySelector('.ccv-state').textContent;
+    log.style.cssText = keep; log.scrollTop = log.scrollHeight; activeLeaf().chat.sync();
+    return t })()`);
+  ok('위를 보고 있을 때만 머리줄이 상태를 알려 준다', away.includes('작업 중'), JSON.stringify(away));
 
   // 중단 버튼
   const stopFile = path.join(path.dirname(FIXTURE), 'stop.txt');
