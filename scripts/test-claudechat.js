@@ -457,6 +457,153 @@ app.whenReady().then(async () => {
     b.click(); return b.textContent })()`);
   ok('답마다 "복사" 단추가 있다', copied === '복사됨', String(copied));
 
+  /* ------------------ 터미널 입력칸을 제대로 읽어 내는가 ------------------- */
+  /*
+   * 터미널에서 도는 Claude 의 입력칸은 들여다볼 API 가 없다 — 화면을 읽는 수밖에 없다.
+   * 실제로 그려지는 모양(가로줄 · "❯ 글" · 가로줄)을 화면에 찍어 놓고 읽어 본다.
+   */
+  const RULE = '─'.repeat(60);
+  const CRLF = 'String.fromCharCode(13, 10)';
+  const ESC = 'String.fromCharCode(27)';
+  const drawLines = (lines) =>
+    `(() => { const l = activeLeaf();
+      const CR = String.fromCharCode(13, 10);
+      l.term.write(String.fromCharCode(27) + '[2J' + String.fromCharCode(27) + '[H'
+        + ${JSON.stringify(lines)}.join(CR) + CR);
+      return true })()`;
+
+  await js(drawLines([RULE, '❯ 터미널에서 친 글', RULE, '  ⏵⏵ auto mode on']));
+  await sleep(300);
+  const box1 = await js(`JSON.stringify(agentInputBox(activeLeaf()))`);
+  ok('입력칸의 글을 읽어 낸다', JSON.parse(box1 || 'null') && JSON.parse(box1).text === '터미널에서 친 글', box1);
+
+  await js(drawLines([RULE, '❯ ', RULE]));
+  await sleep(300);
+  const box2 = await js(`JSON.stringify(agentInputBox(activeLeaf()))`);
+  ok('빈 입력칸은 빈 글로 읽는다', JSON.parse(box2 || 'null') && JSON.parse(box2).text === '', box2);
+
+  await js(drawLines(['┌' + '─'.repeat(40) + '┐', '│ > 옛 모양 상자 │', '└' + '─'.repeat(40) + '┘']));
+  await sleep(300);
+  const box3 = await js(`JSON.stringify(agentInputBox(activeLeaf()))`);
+  ok('옛 모양(│ > 글 │) 상자도 읽는다', JSON.parse(box3 || 'null') && JSON.parse(box3).text === '옛 모양 상자', box3);
+
+  await js(drawLines(['그냥 셸 출력입니다', '$ ls -la', 'total 0']));
+  await sleep(300);
+  const box4 = await js(`JSON.stringify(agentInputBox(activeLeaf()))`);
+  ok('입력칸이 없으면 건드리지 않는다 (null)', box4 === 'null' || JSON.parse(box4) === null, box4);
+
+  await js(drawLines([RULE, '❯ 두 줄짜리', '  이어지는 줄', RULE]));
+  await sleep(300);
+  const box5 = await js(`JSON.stringify(agentInputBox(activeLeaf()))`);
+  ok('여러 줄이면 몇 줄인지 함께 알려 준다',
+    JSON.parse(box5 || 'null') && JSON.parse(box5).rows === 2 && JSON.parse(box5).text === '두 줄짜리\n이어지는 줄', box5);
+
+  /* --------------------- 두 입력칸이 같은 글을 들고 있는가 -------------------- */
+  /*
+   * 터미널의 Claude 입력칸과 채팅 입력창은 같은 글이어야 한다.
+   * 여기서는 "터미널 입력칸" 과 "터미널로 나가는 글" 을 우리가 쥔 채로 채팅 화면
+   * 하나를 따로 띄워, 양쪽이 서로 맞춰지는지 본다.
+   */
+  await js(`(() => {
+    window.__sent = [];
+    window.__draft = { text: '', rows: 1 };
+    window.__chat = window.ClaudeChat.create({
+      sessionId: () => activeLeaf().sessionId,
+      write: (t) => window.__sent.push(t),
+      isBusy: () => false,
+      workingLine: () => '',
+      cancelAt: () => 0,
+      options: () => [],
+      isReady: () => true,
+      isWaiting: () => window.__waiting === true,
+      cwd: () => '',
+      transcript: () => ${JSON.stringify(FIXTURE)},
+      tty: () => '',
+      screen: () => [],
+      draft: () => window.__draft,
+      paneKey: () => '%sync',
+      onBackToTerminal: () => {}
+    });
+    document.body.appendChild(window.__chat.el);
+    return true })()`);
+  await sleep(900);
+  const syncTa = `window.__chat.el.querySelector('.ccv-input')`;
+  const setDraft = (text, rows) =>
+    js(`(() => { window.__draft = { text: ${JSON.stringify(text)}, rows: ${rows || 1} }; return true })()`);
+  const typeInChat = async (value) => {
+    await js(`(() => { window.__sent = []; const ta = ${syncTa};
+      ta.focus(); ta.value = ${JSON.stringify(value)}; ta.dispatchEvent(new Event('input')); return true })()`);
+    await sleep(700);
+    return JSON.parse((await js(`JSON.stringify(window.__sent)`)) || '[]');
+  };
+
+  await setDraft('터미널에서 친 글입니다');
+  await sleep(900);
+  const pulled = await js(`${syncTa}.value`);
+  ok('터미널에 쓴 글이 채팅 입력창에도 뜬다', pulled === '터미널에서 친 글입니다', JSON.stringify(pulled));
+
+  // 채팅에 이어 쓰면 그만큼만 터미널로 간다 (앞부분을 다시 치지 않는다)
+  const more1 = await typeInChat('터미널에서 친 글입니다 그리고 더');
+  ok('채팅에 이어 쓴 만큼만 터미널로 간다', more1.join('') === ' 그리고 더', JSON.stringify(more1));
+
+  // 지운 만큼은 지우기 키로 간다
+  await setDraft('abcdef');
+  await js(`(() => { ${syncTa}.value = 'abcdef'; return true })()`);
+  const del = await typeInChat('abc');
+  ok('지운 글자만큼 지우기 키를 보낸다',
+    del.join('') === String.fromCharCode(127).repeat(3),
+    JSON.stringify(del.map((x) => x.replace(/\x7f/g, '<DEL>'))));
+
+  // 여러 줄은 붙여넣기로 감싸서 보낸다 (줄마다 Enter 가 되면 토막 나서 전송된다)
+  await setDraft('');
+  await js(`(() => { ${syncTa}.value = ''; return true })()`);
+  const multi = await typeInChat('첫 줄\n둘째 줄');
+  ok('여러 줄은 붙여넣기로 감싼다',
+    multi.join('').includes('[200~') && multi.join('').includes('[201~'), JSON.stringify(multi));
+
+  // 화면에서 줄이 접힌 것뿐이면 글자가 같으므로 건드리지 않는다
+  await setDraft('가나다라마바사아자차', 2);
+  const wrapped = await typeInChat('가나다라마바사아자차');
+  ok('화면에서 접힌 줄은 다시 보내지 않는다', wrapped.length === 0, JSON.stringify(wrapped));
+
+  // 승인 질문이 떠 있으면 입력칸이 아니다 (지우기 키를 쏟으면 큰일이다)
+  await js(`(() => { window.__waiting = true; return true })()`);
+  await setDraft('1. Yes');
+  const guard = await typeInChat('엉뚱한 글');
+  ok('승인 질문 중에는 입력칸을 건드리지 않는다', guard.length === 0, JSON.stringify(guard));
+  await js(`(() => { window.__waiting = false; return true })()`);
+
+  // 선택지 목록이 입력칸 자리에 그려져 있어도 마찬가지
+  await setDraft('❯ 1. Yes\n  2. No', 2);
+  const guard2 = await typeInChat('엉뚱한 글 둘');
+  ok('선택지 목록을 입력칸으로 보지 않는다', guard2.length === 0, JSON.stringify(guard2));
+
+  // 한글은 조합이 끝난 뒤에 (조합 중에 밀면 자모가 하나씩 터미널로 간다)
+  await setDraft('');
+  await js(`(() => { window.__sent = []; const ta = ${syncTa};
+    ta.value = ''; ta.focus(); ta.dispatchEvent(new CompositionEvent('compositionstart'));
+    ta.value = 'ㅇ'; ta.dispatchEvent(new Event('input')); return true })()`);
+  await sleep(700);
+  const imeMid = JSON.parse((await js(`JSON.stringify(window.__sent)`)) || '[]');
+  await js(`(() => { const ta = ${syncTa};
+    ta.value = '안녕'; ta.dispatchEvent(new CompositionEvent('compositionend')); return true })()`);
+  await sleep(700);
+  const imeEnd = JSON.parse((await js(`JSON.stringify(window.__sent)`)) || '[]');
+  ok('한글은 조합이 끝난 뒤에 보낸다', imeMid.length === 0 && imeEnd.join('') === '안녕',
+    JSON.stringify([imeMid, imeEnd]));
+
+  // 보낸 뒤에는 양쪽 다 비어 있다
+  await setDraft('');
+  await js(`(() => { window.__sent = []; const ta = ${syncTa};
+    ta.value = '보낼 글'; window.__chat.el.querySelector('.ccv-send').click(); return true })()`);
+  await sleep(400);
+  const afterSend = await js(`JSON.stringify({ 입력창: ${syncTa}.value, 보낸것: window.__sent })`);
+  ok('보내면 입력창이 비워지고 Enter 까지 간다',
+    JSON.parse(afterSend).입력창 === '' && JSON.parse(afterSend).보낸것.join('').includes('보낼 글'), afterSend);
+
+  await js(`(() => { window.__chat.dispose(); window.__chat.el.remove(); return true })()`);
+  await sleep(200);
+
   // 밝은 모드에서도 채팅이 밝아진다
   await js(`(() => { window.armuxLight.apply(true); return true })()`);
   await sleep(500);

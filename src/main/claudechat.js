@@ -268,7 +268,7 @@ async function runScript(sessionId, script, args) {
  * 그 파일이 없는 판(옛 버전)에서는 명령줄의 --session-id / --resume 을 본다.
  * 그것도 없으면 예전 방식(훅 경로 → 가장 최근 파일)으로 내려온다.
  */
-async function find(sessionId, cwd, tty, hint) {
+async function find(sessionId, cwd, tty, hint, screen) {
   const script = `
 const fs = require('fs'), os = require('os'), path = require('path'), cp = require('child_process');
 const home = os.homedir();
@@ -321,23 +321,143 @@ function viaArgs(args) {
   return null;
 }
 
-/* 가장 최근에 쓰인 기록 (마지막 수단) */
+/*
+ * 이 기록이 다른 세션으로 이어졌는지 본다.
+ *
+ * Claude Code 는 대화를 다른 세션으로 넘길 때(백그라운드 작업으로 보내거나 이어서
+ * 켤 때) 원래 파일 끝에 continued-in 표시를 남기고, 그 뒤 이야기는 새 파일에 쌓는다.
+ * 그래서 프로세스가 말하는 sessionId 의 파일이 "껍데기" 이고 대화는 다른 파일에
+ * 있는 일이 생긴다 — 채팅이 "아직 주고받은 말이 없습니다" 만 띄우던 까닭이다.
+ */
+function continuedIn(f) {
+  const tail = readTail(f, 128 * 1024);
+  let m, last = '';
+  const re = /"continuedInSessionId"\s*:\s*"([0-9a-fA-F-]{36})"/g;
+  while ((m = re.exec(tail))) last = m[1];
+  return last;
+}
+
+/* 파일 끝 n 바이트를 글자로 (작은 파일이면 통째로) */
+function readTail(f, n) {
+  let fd = null;
+  try {
+    const st = fs.statSync(f);
+    const len = Math.min(n, st.size);
+    const buf = Buffer.alloc(len);
+    fd = fs.openSync(f, 'r');
+    fs.readSync(fd, buf, 0, len, st.size - len);
+    return buf.toString('utf8');
+  } catch (e) {
+    return '';
+  } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch (e) { /* noop */ } }
+  }
+}
+
+/* 주고받은 말이 하나라도 들어 있는 기록인가 (껍데기 파일 걸러내기) */
+function hasTalk(f) {
+  const t = readTail(f, 256 * 1024);
+  return /"type"\s*:\s*"(assistant|user)"/.test(t);
+}
+
+/* sessionId → 기록 파일. 같은 폴더를 먼저 보고, 없으면 작업(job) 기록에서 찾는다 */
+function fileOfSession(id, nearFile) {
+  const near = path.join(path.dirname(nearFile || ''), id + '.jsonl');
+  if (exists(near)) return near;
+  let dirs = [];
+  try { dirs = fs.readdirSync(root).map((d) => path.join(root, d)); } catch (e) { dirs = []; }
+  for (const d of dirs) {
+    const g = path.join(d, id + '.jsonl');
+    if (exists(g)) return g;
+  }
+  // 백그라운드 작업이면 작업 폴더가 지금 쓰고 있는 기록 경로를 들고 있다
+  try {
+    const st = JSON.parse(fs.readFileSync(path.join(cfg, 'jobs', id.slice(0, 8), 'state.json'), 'utf8'));
+    if (st && st.linkScanPath && exists(st.linkScanPath)) return st.linkScanPath;
+  } catch (e) { /* 없으면 그만 */ }
+  return '';
+}
+
+/*
+ * continued-in 을 따라가며 이 대화의 기록 후보를 모은다.
+ * 되돌아가 옛 쪽에서 다시 이야기할 수도 있으므로, 사슬 중에서
+ * "말이 들어 있고 가장 최근에 쓰인" 것을 고른다.
+ */
+function resolveChain(f) {
+  const chain = [f];
+  let gone = false;
+  let cur = f;
+  for (let i = 0; i < 8; i++) {
+    const nextId = continuedIn(cur);
+    if (!nextId) break;
+    const nf = fileOfSession(nextId, cur);
+    if (!nf) { gone = true; break; }
+    if (chain.indexOf(nf) >= 0) break;
+    chain.push(nf);
+    cur = nf;
+  }
+  if (chain.length === 1) return { file: f, gone: gone && !hasTalk(f), hops: 0 };
+  const talking = chain.filter(hasTalk);
+  const pool = talking.length ? talking : chain;
+  let best = pool[0];
+  for (const c of pool) if (mtimeOf(c) > mtimeOf(best)) best = c;
+  return { file: best, gone: false, hops: chain.length - 1 };
+}
+
+/*
+ * 가장 최근에 쓰인 기록 (마지막 수단).
+ *
+ * 단, "주고받은 말이 들어 있는" 것만 고른다. 대화를 다른 세션으로 넘긴 껍데기
+ * 파일도 비용 같은 것을 가끔 적어서 시각만 보면 가장 최신이 되곤 한다 —
+ * 그걸 고르면 채팅이 텅 빈 채로 열린다.
+ */
 function newest() {
   const want = ARMUX_ARGS.cwd || '';
   let dirs = [];
   try { dirs = fs.readdirSync(root).map((d) => path.join(root, d)); } catch (e) { return null; }
   const mine = want ? dirs.filter((d) => path.basename(d) === slugOf(want)) : [];
-  let best = null;
+  const all = [];
   for (const d of (mine.length ? mine : dirs)) {
     let files = [];
     try { files = fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')); } catch (e) { continue; }
     for (const f of files) {
       const full = path.join(d, f);
       let st; try { st = fs.statSync(full); } catch (e) { continue; }
-      if (!best || st.mtimeMs > best.at) best = { file: full, at: st.mtimeMs };
+      all.push({ file: full, at: st.mtimeMs });
     }
   }
-  return best;
+  all.sort((a, b) => b.at - a.at);
+  for (const c of all.slice(0, 15)) if (hasTalk(c.file)) return c;
+  return all[0] || null;
+}
+
+/* 화면에 보이던 글이 이 기록 안에 있는가 (몇 조각이나 맞는지) */
+function screenHits(f, snips) {
+  if (!snips.length) return 0;
+  const t = readTail(f, 2 * 1024 * 1024);
+  let n = 0;
+  for (const s of snips) if (s && t.indexOf(s) >= 0) n += 1;
+  return n;
+}
+
+/* 최근에 쓰인 기록부터 n 개 */
+function recentFiles(n) {
+  const want = ARMUX_ARGS.cwd || '';
+  let dirs = [];
+  try { dirs = fs.readdirSync(root).map((d) => path.join(root, d)); } catch (e) { return []; }
+  const mine = want ? dirs.filter((d) => path.basename(d) === slugOf(want)) : [];
+  const all = [];
+  for (const d of (mine.length ? mine : dirs)) {
+    let files = [];
+    try { files = fs.readdirSync(d).filter((f) => f.endsWith('.jsonl')); } catch (e) { continue; }
+    for (const f of files) {
+      const full = path.join(d, f);
+      let st; try { st = fs.statSync(full); } catch (e) { continue; }
+      all.push({ file: full, at: st.mtimeMs });
+    }
+  }
+  all.sort((a, b) => b.at - a.at);
+  return all.slice(0, n);
 }
 
 let pick = null, via = '';
@@ -355,11 +475,40 @@ if (hits.length) {
   hits.sort((x, y) => y.at - x.at);
   pick = hits[0]; via = hits[0].via;
 }
+/*
+ * 화면 대조 — 프로세스가 말하는 세션과 "판에 실제로 떠 있는 대화" 가 다를 수 있다.
+ *
+ * 한 판의 claude 안에서 다른 대화(백그라운드 작업 등)를 열어 보고 있으면, 프로세스가
+ * 적어 둔 sessionId 는 그대로인데 화면에는 다른 대화가 떠 있다. 그래서 고른 기록에
+ * 화면의 글이 하나도 없으면, 최근 기록들을 뒤져 화면에 보이는 글이 들어 있는 것을 쓴다.
+ */
+const snips = (ARMUX_ARGS.screen || []).filter((x) => x && x.length >= 12);
+if (snips.length && (!pick || !screenHits(pick.file, snips))) {
+  let best = null;
+  for (const c of recentFiles(20)) {
+    const h = screenHits(c.file, snips);
+    if (h && (!best || h > best.h)) best = { file: c.file, h, at: c.at };
+  }
+  if (best) { pick = { file: best.file }; via = via ? via + '→화면' : '화면'; }
+}
 if (!pick && ARMUX_ARGS.hint && exists(ARMUX_ARGS.hint)) { pick = { file: ARMUX_ARGS.hint }; via = 'hook'; }
 if (!pick) { const n = newest(); if (n) { pick = n; via = 'mtime'; } }
-console.log(JSON.stringify(pick ? { file: pick.file, size: sizeOf(pick.file), via } : {}));
+let gone = false, hops = 0;
+if (pick) {
+  const r = resolveChain(pick.file);
+  if (r.file !== pick.file) via = via + '+이어짐';
+  pick = { file: r.file };
+  gone = r.gone;
+  hops = r.hops;
+}
+console.log(JSON.stringify(pick ? { file: pick.file, size: sizeOf(pick.file), via, gone, hops } : {}));
 `.trim();
-  return runScript(sessionId, script, { cwd: cwd || '', tty: tty || '', hint: hint || '' });
+  return runScript(sessionId, script, {
+    cwd: cwd || '',
+    tty: tty || '',
+    hint: hint || '',
+    screen: Array.isArray(screen) ? screen.slice(0, 6) : []
+  });
 }
 
 module.exports = { read, find };

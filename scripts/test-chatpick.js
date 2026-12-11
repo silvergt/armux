@@ -39,6 +39,7 @@ const OLD_ID = crypto.randomUUID(); // 훅이 예전에 알려 준 대화 (지�
 const NEW_ID = crypto.randomUUID(); // 이 창에서 지금 도는 대화
 fs.mkdirSync(PROJ, { recursive: true });
 fs.mkdirSync(path.join(CFG, 'sessions'), { recursive: true });
+const PROJ_STUB = (id) => path.join(PROJ, id + '.jsonl');
 const line = (text) =>
   JSON.stringify({ type: 'assistant', uuid: crypto.randomUUID(), timestamp: new Date().toISOString(),
     message: { role: 'assistant', content: [{ type: 'text', text }] } }) + '\n';
@@ -99,6 +100,46 @@ app.whenReady().then(async () => {
   await sleep(1200);
   const r4 = await find({ cwd: WORK, tty, hint: OLD_FILE });
   ok('명령줄의 --session-id 로도 찾는다', r4 && r4.file === NEW_FILE && r4.via === 'argv', JSON.stringify(r4));
+
+  /* ------------------- 대화를 다른 세션으로 넘긴 경우 ------------------- */
+  /*
+   * Claude Code 는 대화를 백그라운드 작업 등 다른 세션으로 넘길 때 원래 파일 끝에
+   * continued-in 을 적고, 그 뒤 이야기는 새 파일에 쌓는다. 프로세스는 여전히 원래
+   * sessionId 를 말하므로, 그대로 열면 "아직 주고받은 말이 없습니다" 만 뜬다.
+   */
+  const GONE_ID = crypto.randomUUID(); // 이어진 곳 (파일이 남아 있지 않은 경우)
+  const NEXT_ID = crypto.randomUUID(); // 이어진 곳 (살아 있는 경우)
+  const NEXT_FILE = path.join(PROJ, NEXT_ID + '.jsonl');
+  fs.writeFileSync(NEXT_FILE, line('이어진 대화입니다'));
+  // NEW_FILE 을 껍데기로 만든다: 말은 없고 "여기서 이어진다" 표시만
+  fs.writeFileSync(
+    PROJ_STUB(NEW_ID),
+    JSON.stringify({ type: 'mode', sessionId: NEW_ID }) + '\n' +
+      JSON.stringify({ type: 'continued-in', sessionId: NEW_ID, continuedInSessionId: NEXT_ID }) + '\n'
+  );
+  // 다시 pid → sessionId 를 연결해 둔다 (앞 검사에서 지웠다)
+  const pid3 = fs.readFileSync(path.join(WORK, 'pid.txt'), 'utf8').trim();
+  fs.writeFileSync(
+    path.join(CFG, 'sessions', pid3 + '.json'),
+    JSON.stringify({ pid: Number(pid3), sessionId: NEW_ID, cwd: WORK, updatedAt: Date.now() })
+  );
+  const r5 = await find({ cwd: WORK, tty, hint: '' });
+  ok('대화가 넘어갔으면 이어진 기록을 연다', r5 && r5.file === NEXT_FILE, JSON.stringify(r5 && r5.file));
+  ok('몇 번 이어졌는지 알려 준다', r5 && r5.hops === 1, JSON.stringify(r5 && r5.hops));
+
+  // 이어진 기록이 사라졌으면 그 사실을 알려 준다 (텅 빈 화면 대신 설명)
+  fs.writeFileSync(
+    PROJ_STUB(NEW_ID),
+    JSON.stringify({ type: 'continued-in', sessionId: NEW_ID, continuedInSessionId: GONE_ID }) + '\n'
+  );
+  const r6 = await find({ cwd: WORK, tty, hint: '' });
+  ok('이어진 기록이 없으면 그렇다고 표시한다', r6 && r6.gone === true, JSON.stringify(r6));
+
+  // 껍데기(말 없는) 기록은 "가장 최근" 으로도 고르지 않는다
+  const fresh = new Date(Date.now() + 120000);
+  fs.utimesSync(PROJ_STUB(NEW_ID), fresh, fresh); // 껍데기가 가장 최신이 되게
+  const r7 = await find({ cwd: WORK, tty: '', hint: '' });
+  ok('말이 없는 껍데기는 "가장 최근" 에서 뺀다', r7 && r7.file !== PROJ_STUB(NEW_ID), JSON.stringify(r7 && r7.file));
 
   // 뒷정리: 우리가 띄운 가짜 프로세스만 끈다
   for (const f of [pidFile, pid2File]) {

@@ -436,6 +436,7 @@ window.ClaudeChat = (function () {
 
     let inFlight = false;
     let resolvedAt = 0; // 마지막으로 "어느 대화인가" 를 서버에 물어본 시각
+    let gone = false; // 이 판의 대화가 다른 세션으로 넘어갔는데 그 기록이 없는 상태
 
     async function tick() {
       if (dead || inFlight) return; // 앞 요청이 아직 안 끝났으면 겹쳐 보내지 않는다
@@ -486,10 +487,12 @@ window.ClaudeChat = (function () {
             sessionId: sid,
             cwd: opts.cwd ? opts.cwd() : '',
             tty: opts.tty ? opts.tty() : '',
-            hint: hookedNow
+            hint: hookedNow,
+            screen: opts.screen ? opts.screen() : []
           });
           if (dead) return;
           if (found && found.file) {
+            gone = Boolean(found.gone); // 이어진 기록이 사라진 경우 (아래에서 설명해 준다)
             if (!file) {
               file = found.file;
               title.title = file;
@@ -538,9 +541,12 @@ window.ClaudeChat = (function () {
           }
           return;
         }
-        // 읽긴 했는데 아무것도 없을 때 (이제 막 시작한 세션)
+        // 읽긴 했는데 아무것도 없을 때
         if (first && !(res.items || []).length && !items.length) {
-          empty.textContent = '이 대화에는 아직 주고받은 말이 없습니다.';
+          const name = String(file || '').split('/').pop();
+          empty.textContent = gone
+            ? `이 대화는 다른 세션으로 이어졌는데, 그 기록 파일이 남아 있지 않습니다. (${name})`
+            : `이 대화에는 아직 주고받은 말이 없습니다. (${name})`;
         }
         if (res && typeof res.nextOffset === 'number') offset = res.nextOffset;
         if (first) {
@@ -720,6 +726,7 @@ window.ClaudeChat = (function () {
       if (!text.trim()) return;
       ta.value = '';
       ta.style.height = '';
+      lastPulled = ''; // 터미널 입력칸도 Enter 로 비워진다
       /*
        * 사람이 친 것과 똑같이 그 판의 터미널로 넣는다.
        * 여러 줄은 "붙여넣기" 로 감싸야 한다 — 그냥 넣으면 줄마다 Enter 가 되어
@@ -785,10 +792,90 @@ window.ClaudeChat = (function () {
         opts.write('\x1b'); // 작업 끊기
       }
     });
-    ta.addEventListener('input', () => {
+    const autosize = () => {
       ta.style.height = 'auto';
       ta.style.height = `${Math.min(160, ta.scrollHeight)}px`;
+    };
+    ta.addEventListener('input', () => {
+      autosize();
+      schedulePush();
     });
+
+    /* ----------------------- 두 입력칸을 같은 글로 ------------------------- */
+    /*
+     * 터미널의 Claude 입력칸과 이 채팅 입력창은 결국 같은 한 줄이어야 한다.
+     * 한쪽에 쓰면 다른 쪽에도 보이도록 서로 맞춘다.
+     *
+     *   채팅에 쓰면 → 그 글이 터미널 입력칸에도 들어가게 민다
+     *   터미널에 쓰면 → 그 글을 채팅 입력창에 비춘다
+     *
+     * 터미널 쪽 글은 화면을 읽어서 안다(그 프로그램의 입력 버퍼를 들여다볼 길이 없다).
+     * 그래서 두 가지는 조심한다.
+     *   - 화면은 폭에 맞춰 줄이 접힌다. 두 줄 이상이면 "접힌 것" 인지 "사람이 줄을
+     *     바꾼 것" 인지 구별할 수 없으므로, 글자만 같으면 그대로 둔다.
+     *   - 승인 질문이 떠 있으면 그 자리는 입력칸이 아니라 선택지다. 건드리지 않는다.
+     */
+    let composing = false; // 한글 조합 중 (조합이 끝나기 전에 밀면 자모가 쏟아진다)
+    let pushTimer = null;
+    let lastPulled = null; // 마지막으로 터미널에서 비춰 온 글
+
+    const CHOICE_LIKE = /^\s*[❯>]?\s*\d+[.)]\s+\S/m;
+
+    // 한글은 조합이 끝난 뒤에 민다 (조합 중에 밀면 자모가 하나씩 터미널로 간다)
+    ta.addEventListener('compositionstart', () => { composing = true; });
+    ta.addEventListener('compositionend', () => {
+      composing = false;
+      schedulePush();
+    });
+
+    function termDraft() {
+      if (opts.isWaiting && opts.isWaiting()) return null; // 승인 대기 중
+      const d = opts.draft && opts.draft();
+      if (!d || typeof d.text !== 'string') return null;
+      if (CHOICE_LIKE.test(d.text)) return null; // 선택지 목록이다
+      return d;
+    }
+
+    function schedulePush() {
+      if (pushTimer) clearTimeout(pushTimer);
+      pushTimer = setTimeout(pushDraft, 260);
+    }
+
+    /** 채팅에 쓴 글을 터미널 입력칸에도 넣는다 (다른 부분만 고쳐 넣는다) */
+    function pushDraft() {
+      if (dead || composing) return;
+      if (!opts.isReady || !opts.isReady()) return;
+      const d = termDraft();
+      if (!d) return;
+      const want = ta.value;
+      if (d.text === want) return;
+      if (d.rows > 1 && d.text.replace(/\n/g, '') === want.replace(/\n/g, '')) return; // 접혔을 뿐
+      let p = 0;
+      while (p < d.text.length && p < want.length && d.text[p] === want[p]) p += 1;
+      const del = d.text.length - p;
+      if (del > 400) return; // 이만큼 지울 일은 없다 — 화면을 잘못 읽은 것이다
+      let seq = '\x7f'.repeat(del);
+      const add = want.slice(p);
+      if (add) seq += add.includes('\n') ? `\x1b[200~${add}\x1b[201~` : add;
+      if (seq) opts.write(seq);
+      lastPulled = want;
+    }
+
+    /** 터미널 입력칸의 글을 채팅 입력창에 비춘다 */
+    function pullDraft() {
+      if (dead || composing) return;
+      const d = termDraft();
+      if (!d) return;
+      if (d.text === ta.value) {
+        lastPulled = d.text;
+        return;
+      }
+      // 채팅에만 있는 글(아직 터미널로 밀기 전)은 덮어쓰지 않는다
+      if (ta.value && ta.value !== lastPulled) return;
+      ta.value = d.text;
+      lastPulled = d.text;
+      autosize();
+    }
 
     /*
      * 다시 볼 간격은 상황에 맞춘다.
@@ -813,6 +900,7 @@ window.ClaudeChat = (function () {
     const workTimer = setInterval(() => {
       if (!root.isConnected || root.offsetParent === null) return; // 가려져 있으면 쉰다
       updateState();
+      pullDraft(); // 터미널에 쓴 글을 채팅 입력창에도
     }, 400);
     tick();
 

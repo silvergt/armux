@@ -2358,6 +2358,70 @@ function bottomNonEmptyLines(leaf, n = 3) {
   return lines; // 아래에서 위 순서
 }
 
+/*
+ * 터미널에 떠 있는 Claude Code 의 입력칸 내용을 읽는다.
+ *
+ * 화면 아래쪽은 이렇게 생겼다 (요즘 판):
+ *   ──────────────────────────────── 제목 ─
+ *   ❯ 사람이 치고 있는 글
+ *   ────────────────────────────────────────
+ * 가로줄 두 개 사이가 입력칸이다. 옛 판은 "│ > 글 │" 꼴이라 그것도 받는다.
+ *
+ * 돌려주는 값 { text, rows } — rows 가 2 이상이면 화면에서 줄이 접힌 것인지
+ * 사람이 줄을 바꾼 것인지 구별할 수 없다(그 사실을 호출한 쪽에 알려 준다).
+ * 입력칸을 못 찾으면 null — 그때는 동기화를 건드리지 않는다.
+ */
+function agentInputBox(leaf) {
+  if (!leaf || !leaf.term || leaf.mode !== 'terminal') return null;
+  try {
+    const buf = leaf.term.buffer.active;
+    const end = Math.min(buf.length, buf.baseY + leaf.term.rows);
+    // 글이 있는 마지막 줄부터 위로 본다 (화면 아래가 비어 있을 수도 있다)
+    let last = -1;
+    for (let i = end - 1; i >= 0 && i > end - 60; i--) {
+      const line = buf.getLine(i);
+      if (line && line.translateToString(true).trim()) { last = i; break; }
+    }
+    if (last < 0) return null;
+    const rows = [];
+    for (let i = Math.max(0, last - 13); i <= last; i++) {
+      const line = buf.getLine(i);
+      rows.push(line ? line.translateToString(true).replace(/\s+$/, '') : '');
+    }
+    // 가로줄 — 요즘 판은 "────…", 옛 판은 "┌────┐" · "└────┘" 꼴이다
+    const isRule = (t) => /^[┌└├┤╭╰]?[─━]{10,}/.test(t.trim());
+    let bottom = -1;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (isRule(rows[i])) { bottom = i; break; }
+    }
+    if (bottom <= 0) return null;
+    let top = -1;
+    for (let i = bottom - 1; i >= 0; i--) {
+      if (isRule(rows[i])) { top = i; break; }
+    }
+    if (top < 0) return null;
+    const inner = rows.slice(top + 1, bottom);
+    if (!inner.length) return null;
+    const cleaned = inner.map((t, i) => {
+      let v = t
+        .replace(/^[│┃]\s?/, '') // 옛 판의 세로 테두리
+        .replace(/[│┃]\s*$/, '')
+        .replace(/^[❯>]\s?/, '') // 프롬프트 기호
+        .replace(/\s+$/, '');
+      // 둘째 줄부터는 프롬프트 자리만큼 들여써 있다 — 그만큼만 벗긴다
+      if (i > 0) v = v.replace(/^ {1,2}/, '');
+      return v;
+    });
+    while (cleaned.length && !cleaned[cleaned.length - 1].trim()) cleaned.pop();
+    const text = cleaned.join('\n');
+    // 비어 있을 때 뜨는 안내 글(placeholder)은 사람이 친 글이 아니다
+    if (/^(Try ".*|Ask .*|Type .*)$/.test(text.trim())) return { text: '', rows: 1 };
+    return { text, rows: cleaned.length };
+  } catch (e) {
+    return null;
+  }
+}
+
 /** tmux 안인지 (상태줄로 판단) */
 function looksLikeTmux(leaf) {
   return TMUX_STATUS_RE.test(readScreenTail(leaf));
@@ -3098,6 +3162,34 @@ function visiblePaneId(leaf) {
   return (vis && vis.id) || (panes[0] && panes[0].id) || DIRECT_PANE;
 }
 
+/*
+ * 판 화면에서 "어느 대화인지" 를 알아볼 만한 글 조각 몇 개.
+ *
+ * 한 판의 claude 안에서 다른 대화(백그라운드 작업 등)를 열어 두면, 프로세스가 적어 둔
+ * sessionId 와 화면에 떠 있는 대화가 다르다. 그때는 화면의 글을 기록에서 찾아 맞춘다.
+ * 기록은 JSON 이므로 따옴표·역슬래시가 든 줄은 빼고, 꾸밈 줄도 뺀다.
+ */
+function agentScreenSnippets(leaf) {
+  if (!leaf || !leaf.term) return [];
+  try {
+    const buf = leaf.term.buffer.active;
+    const end = buf.baseY + buf.cursorY;
+    const out = [];
+    for (let y = end; y >= 0 && y > end - 200 && out.length < 14; y--) {
+      const line = buf.getLine(y);
+      if (!line) continue;
+      const t = line.translateToString(true).trim();
+      if (t.length < 16) continue;
+      if (/["\\]/.test(t)) continue;
+      if (/^[\s─━│┃┌┐└┘╭╮╯╰▸▾·•✻✽✶✢⏵❯>*+=-]+$/.test(t)) continue;
+      out.push(t.slice(0, 80));
+    }
+    return out.sort((a, b) => b.length - a.length).slice(0, 4); // 길수록 알아보기 쉽다
+  } catch (e) {
+    return [];
+  }
+}
+
 /** 지금 보고 있는 창의 tty (관찰기가 알려 준다. 모르면 빈 글자) */
 function visiblePaneTty(leaf) {
   const panes = (leaf.probe && leaf.probe.panes) || [];
@@ -3195,6 +3287,10 @@ function toggleClaudeChat(leaf) {
       transcript: () => visibleTranscript(leaf),
       // 그 창의 tty — 거기서 도는 claude 의 세션을 서버에서 곧장 알아낸다
       tty: () => visiblePaneTty(leaf),
+      // 화면에 떠 있는 글 (프로세스가 말하는 세션과 다를 때 대조에 쓴다)
+      screen: () => agentScreenSnippets(leaf),
+      // 터미널 입력칸에 쓰여 있는 글 (채팅 입력창과 서로 맞춘다)
+      draft: () => agentInputBox(leaf),
       paneKey: () => visiblePaneId(leaf),
       onBackToTerminal: () => toggleClaudeChat(leaf)
     });

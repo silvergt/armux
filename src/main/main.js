@@ -803,8 +803,8 @@ ipcMain.handle('perf:main', () => perfSamples);
 /* ------------------------- Claude 채팅 보기(기록 읽기) ------------------------- */
 
 // 터미널에서 도는 Claude 의 대화 기록을 찾아서 / 새로 붙은 만큼 읽어 온다
-ipcMain.handle('claudechat:find', (e, { sessionId, cwd, tty, hint }) =>
-  claudechat.find(sessionId, cwd, tty, hint));
+ipcMain.handle('claudechat:find', (e, { sessionId, cwd, tty, hint, screen }) =>
+  claudechat.find(sessionId, cwd, tty, hint, screen));
 ipcMain.handle('claudechat:read', (e, { sessionId, file, mode, pos, n }) => claudechat.read(sessionId, file, { mode, pos, n }));
 
 /* ------------------------------ HTML 웹으로 보기 ------------------------------ */
