@@ -469,9 +469,14 @@ function newest() {
 /* 화면에 보이던 글이 이 기록 안에 있는가 (몇 조각이나 맞는지) */
 function screenHits(f, snips) {
   if (!snips.length) return 0;
-  const t = readTail(f, 2 * 1024 * 1024);
+  const t = readTail(f, 4 * 1024 * 1024);
   let n = 0;
-  for (const s of snips) if (s && t.indexOf(s) >= 0) n += 1;
+  for (const s of snips) {
+    if (!s) continue;
+    // 기록은 JSON 이라 따옴표·역슬래시가 escape 되어 있다 — 같은 꼴로도 찾아본다
+    const esc = JSON.stringify(s).slice(1, -1);
+    if (t.indexOf(s) >= 0 || (esc !== s && t.indexOf(esc) >= 0)) n += 1;
+  }
   return n;
 }
 

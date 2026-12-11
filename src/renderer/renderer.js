@@ -3298,7 +3298,8 @@ function visiblePaneId(leaf) {
  *
  * 한 판의 claude 안에서 다른 대화(백그라운드 작업 등)를 열어 두면, 프로세스가 적어 둔
  * sessionId 와 화면에 떠 있는 대화가 다르다. 그때는 화면의 글을 기록에서 찾아 맞춘다.
- * 기록은 JSON 이므로 따옴표·역슬래시가 든 줄은 빼고, 꾸밈 줄도 뺀다.
+ * 기록은 JSON 이라 따옴표·역슬래시가 escape 되어 있다 — 찾는 쪽에서 같은 꼴로
+ * 바꿔 보므로 여기서는 꾸밈 줄만 빼면 된다.
  */
 function agentScreenSnippets(leaf) {
   if (!leaf || !leaf.term) return [];
@@ -3311,11 +3312,10 @@ function agentScreenSnippets(leaf) {
       if (!line) continue;
       const t = line.translateToString(true).trim();
       if (t.length < 16) continue;
-      if (/["\\]/.test(t)) continue;
-      if (/^[\s─━│┃┌┐└┘╭╮╯╰▸▾·•✻✽✶✢⏵❯>*+=-]+$/.test(t)) continue;
+      if (/^[\s─━│┃┌┐└┘╭╮╯╰▸▾·•✻✽✶✢⏵❯>*+=-]+$/.test(t)) continue; // 꾸밈 줄
       out.push(t.slice(0, 80));
     }
-    return out.sort((a, b) => b.length - a.length).slice(0, 4); // 길수록 알아보기 쉽다
+    return out.sort((a, b) => b.length - a.length).slice(0, 6); // 길수록 알아보기 쉽다
   } catch (e) {
     return [];
   }
