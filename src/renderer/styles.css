@@ -4096,6 +4096,39 @@ html:not(.ui-light) .ccv-user .ccv-blocks { background: #1b2a3d; }
   overflow-wrap: anywhere;
 }
 
+/* ------------------------- 도구 호출 묶음(접기) ------------------------- */
+/* 이어지는 도구 호출은 한 덩이로 접어 둔다 — 머리줄을 누르면 펼쳐진다 */
+.ccv-tools-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  background: var(--ccv-soft);
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 6px 11px;
+  color: var(--fg-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.ccv-tools-head:hover { border-color: var(--accent); color: var(--fg); }
+.ccv-tools-head.hidden { display: none; }
+.ccv-tools-n { flex: none; font-weight: 600; }
+.ccv-tools-last {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  opacity: 0.85;
+}
+.ccv-tools-body.hidden { display: none; }
+.ccv-tools .ccv-tools-body { gap: 4px; }
+
 /* ---------------------------- 도구 호출/결과 ---------------------------- */
 .ccv-tool { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .ccv-tool-line {
@@ -4407,6 +4440,12 @@ html:not(.ui-light) .ccv-user .ccv-blocks { background: #1b2a3d; }
 .ccv-send:hover { filter: brightness(1.08); }
 .ccv-foot.ccv-off .ccv-input { opacity: 0.6; }
 .ccv-foot.ccv-off .ccv-send { opacity: 0.5; cursor: not-allowed; }
+
+/* 파일을 끌어다 놓는 중 — 입력창 둘레를 밝혀 둔다 */
+.ccv.ccv-dragging .ccv-input {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
 
 /* --------------------- 더 보기 · 새 글 알림 단추 ------------------------ */
 .ccv-more {

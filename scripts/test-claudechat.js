@@ -468,6 +468,65 @@ app.whenReady().then(async () => {
     b.click(); return b.textContent })()`);
   ok('답마다 "복사" 단추가 있다', copied === '복사됨', String(copied));
 
+  /* --------------- 도구 호출 묶음 · 위로 올려 더 불러오기 ----------------- */
+  /*
+   * 이어지는 도구 호출은 한 덩이로 접고, 위로 올려 더 불러온 글도 글칸 안에 들어와야 한다.
+   * (예전에는 더 불러온 묶음의 첫 줄이 도구 결과면 판 맨 왼쪽에 그대로 붙었다)
+   */
+  {
+    const GROUP = path.join(path.dirname(FIXTURE), 'group.jsonl');
+    const rows = [];
+    for (let i = 1; i <= 40; i++) {
+      rows.push(JSON.stringify({ type: 'assistant', uuid: `g-a${i}`, timestamp: new Date().toISOString(),
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: `gt${i}`, name: 'Bash',
+          input: { command: `echo ${i}` } }] } }));
+      rows.push(JSON.stringify({ type: 'user', uuid: `g-u${i}`, timestamp: new Date().toISOString(),
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `gt${i}`, content: `${i}` }] } }));
+    }
+    rows.push(JSON.stringify({ type: 'assistant', uuid: 'g-end', timestamp: new Date().toISOString(),
+      message: { role: 'assistant', content: [{ type: 'text', text: '다 돌렸습니다' }] } }));
+    fs.writeFileSync(GROUP, rows.join('\n') + '\n');
+    await js(`(() => { const l = activeLeaf();
+      l.transcriptByPane = { '%g': ${JSON.stringify(GROUP)} };
+      l.probe = { panes: [{ id: '%g', visible: true, cmd: 'claude' }] };
+      l.chat.refresh(); return true })()`);
+    await sleep(4000);
+
+    const grp = await js(`(() => { const r = activeLeaf().chat.el;
+      const g = r.querySelector('.ccv-tools'); if (!g) return { none: true };
+      const head = g.querySelector('.ccv-tools-head'), body = g.querySelector('.ccv-tools-body');
+      return { 머리: !head.classList.contains('hidden'), 접힘: body.classList.contains('hidden'),
+        글: head.textContent, 안쪽도구: body.querySelectorAll('.ccv-tool').length } })()`);
+    ok('이어지는 도구 호출은 한 덩이로 접힌다',
+      grp.머리 === true && grp.접힘 === true && /도구 \d+개/.test(grp.글), JSON.stringify(grp));
+    await js(`(() => { activeLeaf().chat.el.querySelector('.ccv-tools-head').click(); return true })()`);
+    await sleep(300);
+    const opened = await js(`(() => { const r = activeLeaf().chat.el;
+      const body = r.querySelector('.ccv-tools-body');
+      return { 펼침: !body.classList.contains('hidden'), 도구: body.querySelectorAll('.ccv-tool').length,
+        결과: body.querySelectorAll('.ccv-result').length } })()`);
+    ok('눌러서 펼치면 그 안의 도구들이 보인다',
+      opened.펼침 && opened.도구 >= 2 && opened.결과 >= 2, JSON.stringify(opened));
+
+    // 위로 올려 더 불러왔을 때 글칸 밖으로 새지 않는가
+    await js(`(() => { const r = activeLeaf().chat.el; const m = r.querySelector('.ccv-more');
+      if (m && !m.classList.contains('hidden')) m.click(); return true })()`);
+    await sleep(2500);
+    const stray = await js(`(() => { const log = activeLeaf().chat.el.querySelector('.ccv-log');
+      const bad = [];
+      for (const c of log.children) {
+        if (c.classList.contains('ccv-msg') || c.classList.contains('ccv-more') ||
+            c.classList.contains('ccv-empty')) continue;
+        bad.push(c.className || c.tagName);
+      }
+      const lb = log.getBoundingClientRect();
+      const out = [...log.querySelectorAll('.ccv-result, .ccv-tool')]
+        .filter((e) => e.getBoundingClientRect().left < lb.left - 1).length;
+      return { 떠돌이: bad, 왼쪽으로샘: out } })()`);
+    ok('더 불러온 글이 글칸 밖으로 새지 않는다',
+      stray.떠돌이.length === 0 && stray.왼쪽으로샘 === 0, JSON.stringify(stray));
+  }
+
   /* ------------------ 터미널 입력칸을 제대로 읽어 내는가 ------------------- */
   /*
    * 터미널에서 도는 Claude 의 입력칸은 들여다볼 API 가 없다 — 화면을 읽는 수밖에 없다.
@@ -539,7 +598,20 @@ app.whenReady().then(async () => {
     window.__draft = { text: '', rows: 1 };
     window.__chat = window.ClaudeChat.create({
       sessionId: () => activeLeaf().sessionId,
-      write: (t) => window.__sent.push(t),
+      // 진짜 터미널처럼 받은 키를 입력칸에 반영한다 (지우기·붙여넣기·Enter)
+      write: (t) => {
+        window.__sent.push(t);
+        const ESC = String.fromCharCode(27), DEL = String.fromCharCode(127), CR = String.fromCharCode(13);
+        let text = (window.__draft && window.__draft.text) || '';
+        const body = String(t).split(ESC + '[200~').join('').split(ESC + '[201~').join('');
+        for (const ch of body) {
+          if (ch === DEL) text = text.slice(0, -1);
+          else if (ch === CR) text = '';
+          else if (ch === ESC) continue;
+          else text += ch;
+        }
+        window.__draft = Object.assign({}, window.__draft, { text });
+      },
       isBusy: () => false,
       workingLine: () => '',
       cancelAt: () => 0,
@@ -552,6 +624,9 @@ app.whenReady().then(async () => {
       screen: () => [],
       draft: () => window.__draft,
       isAgentScreen: () => window.__agentScreen !== false,
+      pathForFile: (f) => '/내PC/' + f.name,
+      attachFiles: (paths) => { window.__uploaded = paths; return Promise.resolve(paths.map((p) => '/root/.armux/dropped/' + p.split('/').pop())); },
+      attachClipboardImage: () => Promise.resolve({ hasImage: true, paths: ['/root/.armux/dropped/armux-paste-1.png'] }),
       paneKey: () => '%sync',
       onBackToTerminal: () => { window.__left = true; }
     });
@@ -665,6 +740,42 @@ app.whenReady().then(async () => {
   await sleep(900);
   const noGhost = await js(`${syncTa}.placeholder`);
   ok('추천이 사라지면 안내도 원래대로', String(noGhost).includes('메시지 입력'), JSON.stringify(noGhost));
+
+  /* --------------------- 파일·그림 붙여넣기 ----------------------------- */
+  // 파일을 붙여넣으면 서버로 올리고 그 "서버 경로" 가 입력창에 들어간다
+  await js(`(() => { const ta = ${syncTa}; ta.value = ''; ta.focus();
+    const dt = new DataTransfer();
+    dt.items.add(new File(['x'], 'shot.png', { type: 'image/png' }));
+    ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    return true })()`);
+  await sleep(600);
+  const pasted = await js(`JSON.stringify({ 값: ${syncTa}.value, 올린것: window.__uploaded })`);
+  ok('파일을 붙여넣으면 올리고 경로를 적어 준다',
+    JSON.parse(pasted).값.includes('/root/.armux/dropped/shot.png') &&
+      JSON.parse(pasted).올린것.join('') === '/내PC/shot.png', pasted);
+
+  // 스크린샷(경로가 없는 그림)은 본체가 클립보드에서 읽어 올린다
+  await js(`(() => { const ta = ${syncTa}; ta.value = ''; ta.focus();
+    const dt = new DataTransfer();
+    // 파일 목록은 비어 있고 "Files" 종류만 있는 경우 (스크린샷 붙여넣기)
+    Object.defineProperty(dt, 'types', { value: ['Files'] });
+    ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    return true })()`);
+  await sleep(600);
+  const shot = await js(`${syncTa}.value`);
+  ok('스크린샷을 붙여넣으면 올린 그림 경로가 들어간다',
+    String(shot).includes('armux-paste-1.png'), JSON.stringify(shot));
+
+  // 끌어다 놓아도 같다
+  await js(`(() => { const r = window.__chat.el; const ta = ${syncTa}; ta.value = '';
+    const dt = new DataTransfer();
+    dt.items.add(new File(['x'], 'doc.pdf', { type: 'application/pdf' }));
+    r.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    return true })()`);
+  await sleep(600);
+  const dropped = await js(`${syncTa}.value`);
+  ok('끌어다 놓은 파일도 올리고 경로를 적어 준다', String(dropped).includes('doc.pdf'), JSON.stringify(dropped));
+  await js(`(() => { ${syncTa}.value = ''; return true })()`);
 
   // 터미널이 Claude 화면을 벗어나면 채팅도 따라 나간다 (Ctrl+B s 로 tmux 메뉴 등)
   await js(`(() => { window.__left = false; window.__agentScreen = true; return true })()`);

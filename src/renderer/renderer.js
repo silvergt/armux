@@ -256,6 +256,37 @@ async function dropFilesIntoTerminal(leaf, paths) {
   el.statusLeft.textContent = `${res.files.map((f) => f.name).join(', ')} → ${res.dir} (한 시간 뒤 자동 삭제)`;
 }
 
+/*
+ * 채팅 입력창에 붙여넣거나 끌어다 놓은 것을 서버로 올리고 "서버 경로" 를 돌려준다.
+ * 터미널에 적어 주는 대신 경로만 돌려주는 것이 다르다 — 채팅은 그 글을 입력창에 넣는다.
+ */
+async function uploadForChat(leaf, paths) {
+  const connect = connectOf(leaf);
+  if (!connect || !leaf.sessionId || leaf.status !== 'ready' || !paths.length) return [];
+  el.statusLeft.textContent = `파일 ${paths.length}개를 서버로 올리는 중…`;
+  const res = await api.drop.upload(leaf.sessionId, connect, paths);
+  if (res.error || !res.files || !res.files.length) {
+    el.statusLeft.textContent = `올리지 못했습니다: ${(res && res.error) || '올릴 파일이 없습니다'}`;
+    return [];
+  }
+  el.statusLeft.textContent = `${res.files.map((f) => f.name).join(', ')} → ${res.dir} (한 시간 뒤 자동 삭제)`;
+  return res.files.map((f) => f.remote);
+}
+
+/** 클립보드에 그림이 있으면 서버로 올리고 경로를 돌려준다 ({ hasImage, paths }) */
+async function clipboardImageForChat(leaf) {
+  const connect = connectOf(leaf);
+  if (!connect || !leaf.sessionId || leaf.status !== 'ready') return { hasImage: false, paths: [] };
+  const res = await api.drop.pasteImage(leaf.sessionId, connect);
+  if (!res || !res.hasImage) return { hasImage: false, paths: [] };
+  if (res.error || !res.files || !res.files.length) {
+    el.statusLeft.textContent = `그림을 올리지 못했습니다: ${res.error || '알 수 없는 이유'}`;
+    return { hasImage: true, paths: [] };
+  }
+  el.statusLeft.textContent = `스크린샷 → ${res.files[0].remote} (한 시간 뒤 자동 삭제)`;
+  return { hasImage: true, paths: res.files.map((f) => f.remote) };
+}
+
 /** 클립보드 그림을 서버로 올리고 경로를 적어 준다. 그림이 없으면 false */
 async function pasteImageIntoTerminal(leaf) {
   const connect = connectOf(leaf);
@@ -3415,6 +3446,10 @@ function toggleClaudeChat(leaf) {
       draft: () => agentInputBox(leaf),
       // 지금도 화면에 Claude 가 떠 있는가 (tmux 메뉴 등으로 벗어나면 채팅을 닫는다)
       isAgentScreen: () => paneShowsAgent(leaf),
+      // 채팅 입력창에 붙여넣거나 끌어다 놓은 파일 → 서버로 올리고 경로를 돌려준다
+      attachFiles: (paths) => uploadForChat(leaf, paths),
+      attachClipboardImage: () => clipboardImageForChat(leaf),
+      pathForFile: (f) => api.util.pathForFile(f),
       paneKey: () => visiblePaneId(leaf),
       onBackToTerminal: () => toggleClaudeChat(leaf)
     });

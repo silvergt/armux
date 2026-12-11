@@ -225,7 +225,8 @@ window.ClaudeChat = (function () {
       log.appendChild(more); // "이전 대화 더 보기" 는 늘 맨 위에
       seen.clear();
       pendingThinking.length = 0;
-      lastRole = null;
+      mainCtx.last = null;
+      mainCtx.group = null;
       for (const it of all) addItem(it);
       log.appendChild(work);
       if (toBottom) log.scrollTop = log.scrollHeight;
@@ -312,7 +313,7 @@ window.ClaudeChat = (function () {
       return document.createElement('span');
     }
 
-    let lastRole = null;
+    const mainCtx = { last: null, group: null }; // 아래로 쌓는 쪽의 상태 (직전 화자·열린 도구 묶음)
     let lastModel = '';
 
     /** 2026-12-10T05:21:33Z → "14:21" (못 읽으면 빈 글자) */
@@ -335,8 +336,75 @@ window.ClaudeChat = (function () {
         .join(' ');
     }
 
-    function addItem(it, into, roleRef) {
+    /*
+     * 도구 호출 묶음.
+     *
+     * Claude 가 명령을 연달아 돌리면 한 줄씩 쌓여서 대화가 끝없이 길어졌다.
+     * 이어지는 도구 호출(과 그 결과)은 하나로 접어 두고, 눌러서 펼쳐 본다.
+     * 하나뿐일 때는 접지 않는다 — 접었다 펴는 수고가 더 크다.
+     */
+    function ensureToolGroup(host, ctx) {
+      if (ctx.group && ctx.group.el.parentNode === host) return ctx.group;
+      const msg = document.createElement('div');
+      msg.className = 'ccv-msg ccv-assistant ccv-tools';
+      const head = document.createElement('button');
+      head.className = 'ccv-tools-head hidden';
+      head.innerHTML =
+        '<span class="ccv-caret">▸</span><span class="ccv-tools-n"></span><span class="ccv-tools-last"></span>';
+      const body = document.createElement('div');
+      body.className = 'ccv-blocks ccv-tools-body';
+      const g = { el: msg, head, body, count: 0, names: [], last: '', open: false };
+      head.addEventListener('click', () => {
+        g.open = !g.open;
+        syncToolGroup(g);
+      });
+      msg.append(head, body);
+      host.appendChild(msg);
+      ctx.group = g;
+      return g;
+    }
+
+    /** 묶음 머리(몇 개인지·마지막이 무엇인지)와 접힘 상태를 맞춘다 */
+    function syncToolGroup(g) {
+      const many = g.count > 1;
+      g.head.classList.toggle('hidden', !many);
+      // 하나뿐이면 그냥 보여 주고, 여럿이면 사용자가 펼쳤을 때만 보여 준다
+      g.body.classList.toggle('hidden', many && !g.open);
+      if (!many) return;
+      const tally = Object.create(null);
+      for (const n of g.names) tally[n] = (tally[n] || 0) + 1;
+      const kinds = Object.keys(tally)
+        .sort((a, b) => tally[b] - tally[a])
+        .slice(0, 3)
+        .map((n) => `${n} ${tally[n]}`)
+        .join(' · ');
+      g.head.querySelector('.ccv-caret').textContent = g.open ? '▾' : '▸';
+      g.head.querySelector('.ccv-tools-n').textContent = `도구 ${g.count}개`;
+      g.head.querySelector('.ccv-tools-last').textContent = g.open ? kinds : `${kinds} · ${g.last}`;
+    }
+
+    /** 결과를 붙일 자리 — 바로 앞 말풍선, 없으면 하나 만들어 준다 */
+    function blocksBoxIn(host) {
+      const msgs = host.querySelectorAll ? host.querySelectorAll('.ccv-msg:not(.ccv-work)') : [];
+      const last = msgs.length ? msgs[msgs.length - 1] : null;
+      const box = last && last.querySelector('.ccv-blocks');
+      if (box) return box;
+      /*
+       * 앞 말풍선이 없을 수도 있다 (위로 올려 더 불러온 묶음의 첫 줄이 도구 결과인 경우).
+       * 예전에는 그럴 때 글칸 밖(판 맨 왼쪽)에 그대로 붙어 버렸다.
+       */
+      const msg = document.createElement('div');
+      msg.className = 'ccv-msg ccv-assistant';
+      const fresh = document.createElement('div');
+      fresh.className = 'ccv-blocks';
+      msg.appendChild(fresh);
+      host.appendChild(msg);
+      return fresh;
+    }
+
+    function addItem(it, into, ref) {
       const host = into || log;
+      const ctx = ref || mainCtx;
       if (it.uuid && seen.has(it.uuid)) return;
       if (it.uuid) seen.add(it.uuid);
       // 생각만 있는 메시지는 "생각 보기" 를 켰을 때만 (안 그러면 빈 줄만 남는다)
@@ -345,18 +413,34 @@ window.ClaudeChat = (function () {
         pendingThinking.push(it);
         return;
       }
-      // 도구 결과만 있는 사용자 메시지는 바로 앞 도구 호출 아래에 붙인다(말풍선을 만들지 않는다)
-      const onlyResults = it.role === 'user' && it.blocks.every((b) => b.t === 'result');
-      if (onlyResults) {
-        const prev = host.querySelector('.ccv-msg:last-child .ccv-blocks');
-        const box = prev || host;
-        for (const b of it.blocks) box.appendChild(blockEl(b));
+      // 도구 호출만 있는 답은 묶음에 쌓는다 (이어지는 것끼리 한 덩이로)
+      const onlyTools = it.role === 'assistant' && it.blocks.length > 0 && it.blocks.every((b) => b.t === 'tool');
+      if (onlyTools) {
+        const g = ensureToolGroup(host, ctx);
+        for (const b of it.blocks) {
+          g.body.appendChild(blockEl(b));
+          g.count += 1;
+          g.names.push(b.name || '도구');
+          g.last = `${b.name || ''} ${b.sum || ''}`.trim();
+        }
+        syncToolGroup(g);
+        if (it.model) lastModel = it.model;
+        ctx.last = it.role;
         return;
       }
+      // 도구 결과만 있는 사용자 메시지는 그 도구 아래에 붙인다 (말풍선을 만들지 않는다)
+      const onlyResults = it.role === 'user' && it.blocks.every((b) => b.t === 'result');
+      if (onlyResults) {
+        const box = ctx.group && ctx.group.el.parentNode === host ? ctx.group.body : blocksBoxIn(host);
+        for (const b of it.blocks) box.appendChild(blockEl(b));
+        if (ctx.group) syncToolGroup(ctx.group);
+        return;
+      }
+      ctx.group = null; // 도구가 아닌 말이 끼어들면 묶음은 거기서 끝난다
       const msg = document.createElement('div');
       msg.className = `ccv-msg ccv-${it.role}`;
       // 같은 쪽이 연달아 말하면 이름을 한 번만 적는다 (시각은 그 줄 오른쪽에)
-      if (it.role !== (roleRef ? roleRef.last : lastRole)) {
+      if (it.role !== ctx.last) {
         const who = document.createElement('div');
         who.className = 'ccv-who';
         who.textContent = it.role === 'user' ? '나' : 'Claude';
@@ -371,8 +455,7 @@ window.ClaudeChat = (function () {
         msg.appendChild(who);
       }
       if (it.model) lastModel = it.model;
-      if (roleRef) roleRef.last = it.role;
-      else lastRole = it.role;
+      ctx.last = it.role;
       const blocks = document.createElement('div');
       blocks.className = 'ccv-blocks';
       for (const b of it.blocks) blocks.appendChild(blockEl(b));
@@ -431,7 +514,8 @@ window.ClaudeChat = (function () {
       items = [];
       seen.clear();
       pendingThinking.length = 0;
-      lastRole = null;
+      mainCtx.last = null;
+      mainCtx.group = null;
       log.innerHTML = '';
       log.appendChild(empty);
       empty.textContent = '대화를 불러오는 중…';
@@ -594,8 +678,8 @@ window.ClaudeChat = (function () {
           const before = log.scrollHeight;
           const keep = log.scrollTop;
           const frag = document.createDocumentFragment();
-          const roleRef = { last: null };
-          for (const it of older) addItem(it, frag, roleRef);
+          const olderCtx = { last: null, group: null };
+          for (const it of older) addItem(it, frag, olderCtx);
           log.insertBefore(frag, more.nextSibling);
           items = older.concat(items);
           log.scrollTop = keep + (log.scrollHeight - before);
@@ -825,8 +909,89 @@ window.ClaudeChat = (function () {
     let composing = false; // 한글 조합 중 (조합이 끝나기 전에 밀면 자모가 쏟아진다)
     let pushTimer = null;
     let lastPulled = null; // 마지막으로 터미널에서 비춰 온 글
+    let lastPushAt = 0; // 마지막으로 터미널 쪽으로 민 시각 (화면에 그려질 틈을 준다)
 
     const CHOICE_LIKE = /^\s*[❯>]?\s*\d+[.)]\s+\S/m;
+
+    /* ----------------------- 파일·그림 붙여넣기 ---------------------------- */
+    /*
+     * 터미널에서 하던 것과 같다 — 내 PC 의 파일(또는 클립보드 그림)을 서버의
+     * ~/.armux/dropped 에 올리고, 그 "서버 경로" 를 입력창에 적어 준다.
+     * Claude 는 경로를 받아 그 파일을 읽는다.
+     */
+    function insertAtCaret(text) {
+      const at = typeof ta.selectionStart === 'number' ? ta.selectionStart : ta.value.length;
+      const to = typeof ta.selectionEnd === 'number' ? ta.selectionEnd : at;
+      ta.value = ta.value.slice(0, at) + text + ta.value.slice(to);
+      const pos = at + text.length;
+      try { ta.setSelectionRange(pos, pos); } catch (e) { /* 포커스가 없으면 그만 */ }
+      autosize();
+      schedulePush(); // 터미널 입력칸에도 같이 들어가게
+    }
+
+    /** 올린 경로들을 입력창에 적는다 (공백이 든 경로는 따옴표로 감싼다) */
+    function putPaths(paths) {
+      const list = (paths || []).filter(Boolean);
+      if (!list.length) return;
+      const quoted = list.map((p) => (/[^\w./\-가-힣]/.test(p) ? `'${p.replace(/'/g, "'\\''")}'` : p));
+      const pad = ta.value && !/\s$/.test(ta.value.slice(0, ta.selectionStart || 0)) ? ' ' : '';
+      insertAtCaret(`${pad}${quoted.join(' ')} `);
+    }
+
+    /** 이벤트에서 내 PC 파일 경로들을 뽑는다 */
+    function pathsFrom(list) {
+      if (!opts.pathForFile) return [];
+      return Array.from(list || [])
+        .map((f) => opts.pathForFile(f))
+        .filter(Boolean);
+    }
+
+    ta.addEventListener('paste', (e) => {
+      const types = Array.from((e.clipboardData && e.clipboardData.types) || []);
+      const files = pathsFrom(e.clipboardData && e.clipboardData.files);
+      if (files.length && opts.attachFiles) {
+        e.preventDefault();
+        setState('파일을 올리는 중…', '');
+        opts.attachFiles(files).then((paths) => {
+          putPaths(paths);
+          updateState();
+        });
+        return;
+      }
+      // 스크린샷처럼 경로가 없는 그림은 본체(main)가 클립보드에서 직접 읽는다
+      if (types.includes('Files') && opts.attachClipboardImage) {
+        e.preventDefault();
+        setState('그림을 올리는 중…', '');
+        opts.attachClipboardImage().then((r) => {
+          if (r && r.paths) putPaths(r.paths);
+          updateState();
+        });
+      }
+    });
+
+    // 입력창(과 채팅 화면)에 파일을 끌어다 놓아도 같다
+    const onDrag = (e) => {
+      if (!Array.from((e.dataTransfer && e.dataTransfer.types) || []).includes('Files')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      root.classList.add('ccv-dragging');
+    };
+    root.addEventListener('dragover', onDrag);
+    root.addEventListener('dragenter', onDrag);
+    root.addEventListener('dragleave', () => root.classList.remove('ccv-dragging'));
+    root.addEventListener('drop', (e) => {
+      root.classList.remove('ccv-dragging');
+      const files = pathsFrom(e.dataTransfer && e.dataTransfer.files);
+      if (!files.length || !opts.attachFiles) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setState('파일을 올리는 중…', '');
+      opts.attachFiles(files).then((paths) => {
+        putPaths(paths);
+        ta.focus();
+        updateState();
+      });
+    });
 
     // 한글은 조합이 끝난 뒤에 민다 (조합 중에 밀면 자모가 하나씩 터미널로 간다)
     ta.addEventListener('compositionstart', () => { composing = true; });
@@ -878,6 +1043,7 @@ window.ClaudeChat = (function () {
       const seq = fillKeys(d.text, want);
       if (seq) opts.write(seq);
       lastPulled = want;
+      lastPushAt = Date.now();
     }
 
     /** 터미널 입력칸의 글을 채팅 입력창에 비춘다 */
@@ -896,6 +1062,11 @@ window.ClaudeChat = (function () {
       }
       // 채팅에만 있는 글(아직 터미널로 밀기 전)은 덮어쓰지 않는다
       if (ta.value && ta.value !== lastPulled) return;
+      /*
+       * 방금 민 글이 터미널 화면에 아직 안 그려졌을 수 있다(원격이면 한 박자 걸린다).
+       * 그 틈에 "터미널은 비어 있다" 고 받아들이면 쓰던 글이 사라진다.
+       */
+      if (!d.text && ta.value && Date.now() - lastPushAt < 2000) return;
       ta.value = d.text;
       lastPulled = d.text;
       autosize();
