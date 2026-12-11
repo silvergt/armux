@@ -2427,6 +2427,24 @@ function bottomNonEmptyLines(leaf, n = 3) {
  * 사람이 줄을 바꾼 것인지 구별할 수 없다(그 사실을 호출한 쪽에 알려 준다).
  * 입력칸을 못 찾으면 null — 그때는 동기화를 건드리지 않는다.
  */
+/*
+ * 이 줄이 통째로 흐린 글씨인가 (xterm 의 셀 속성으로 본다).
+ * Claude Code 는 추천 문구를 \x1b[2m 으로 그린다 — 사람이 친 글은 보통 밝기다.
+ */
+function isDimRow(line) {
+  let seen = 0;
+  for (let x = 0; x < line.length; x++) {
+    const cell = line.getCell(x);
+    if (!cell) continue;
+    const ch = cell.getChars();
+    if (!ch || !ch.trim()) continue;
+    if (ch === '❯' || ch === '>' || ch === '│' || ch === '┃') continue; // 프롬프트·테두리는 셈에서 뺀다
+    seen += 1;
+    if (!cell.isDim()) return false;
+  }
+  return seen > 0;
+}
+
 function agentInputBox(leaf) {
   if (!leaf || !leaf.term || leaf.mode !== 'terminal') return null;
   try {
@@ -2440,9 +2458,11 @@ function agentInputBox(leaf) {
     }
     if (last < 0) return null;
     const rows = [];
+    const dim = []; // 그 줄이 흐린 글씨(추천 문구)인가
     for (let i = Math.max(0, last - 13); i <= last; i++) {
       const line = buf.getLine(i);
       rows.push(line ? line.translateToString(true).replace(/\s+$/, '') : '');
+      dim.push(line ? isDimRow(line) : false);
     }
     // 가로줄 — 요즘 판은 "────…", 옛 판은 "┌────┐" · "└────┘" 꼴이다
     const isRule = (t) => /^[┌└├┤╭╰]?[─━]{10,}/.test(t.trim());
@@ -2457,6 +2477,7 @@ function agentInputBox(leaf) {
     }
     if (top < 0) return null;
     const inner = rows.slice(top + 1, bottom);
+    const innerDim = dim.slice(top + 1, bottom);
     if (!inner.length) return null;
     const cleaned = inner.map((t, i) => {
       let v = t
@@ -2470,9 +2491,16 @@ function agentInputBox(leaf) {
     });
     while (cleaned.length && !cleaned[cleaned.length - 1].trim()) cleaned.pop();
     const text = cleaned.join('\n');
-    // 비어 있을 때 뜨는 안내 글(placeholder)은 사람이 친 글이 아니다
-    if (/^(Try ".*|Ask .*|Type .*)$/.test(text.trim())) return { text: '', rows: 1 };
-    return { text, rows: cleaned.length };
+    /*
+     * 흐린 글씨(\x1b[2m)로 그려진 것은 사람이 친 글이 아니라 Claude 가 띄워 둔
+     * 추천 문구다. 그것을 사람 글로 읽으면 채팅 입력창에 남의 글이 들어가 있어서,
+     * 쓸 때마다 지우고 다시 쳐야 했다. 글이 아니라 "안내" 로 돌려준다.
+     */
+    const ghost = cleaned.length > 0 && innerDim.slice(0, cleaned.length).every(Boolean);
+    if (ghost) return { text: '', rows: 1, hint: text };
+    // 비어 있을 때 뜨는 안내 글(placeholder)도 마찬가지다
+    if (/^(Try ".*|Ask .*|Type .*)$/.test(text.trim())) return { text: '', rows: 1, hint: text.trim() };
+    return { text, rows: cleaned.length, hint: '' };
   } catch (e) {
     return null;
   }
@@ -3307,6 +3335,28 @@ function paneHasClaude(leaf) {
   });
 }
 
+/*
+ * 지금 이 판의 화면에 Claude Code 가 떠 있는가.
+ *
+ * "이 판에서 claude 가 돈다"(paneHasClaude)와 다르다. tmux 메뉴(Ctrl+B s)를 열거나
+ * 다른 창으로 넘어가면 프로세스는 그대로인데 화면은 Claude 가 아니다. 그때 채팅
+ * 화면만 그대로 떠 있으면 터미널에서 무슨 일이 벌어지는지 볼 수 없다.
+ *
+ * Claude Code 는 화면 맨 아래에 모드 줄(⏵⏵ auto mode on · ? for shortcuts …)을
+ * 늘 그려 두므로 그것을 표식으로 쓴다. 작업 상태줄이 보이는 것도 같은 뜻이다.
+ */
+const AGENT_SCREEN_RE =
+  /⏵⏵|\? for shortcuts|esc to interrupt|bypass permissions|accept edits on|plan mode on|auto mode on|for agents/i;
+function paneShowsAgent(leaf) {
+  if (!leaf || !leaf.term || leaf.mode !== 'terminal') return false;
+  if (agentWorkingLine(leaf)) return true;
+  try {
+    return AGENT_SCREEN_RE.test(readScreenTail(leaf));
+  } catch (e) {
+    return false;
+  }
+}
+
 /** 판 머리줄의 "채팅" 버튼을 지금 상태에 맞춘다 */
 function syncChatButton(leaf) {
   const b = leaf && leaf._chatBtn;
@@ -3363,6 +3413,8 @@ function toggleClaudeChat(leaf) {
       screen: () => agentScreenSnippets(leaf),
       // 터미널 입력칸에 쓰여 있는 글 (채팅 입력창과 서로 맞춘다)
       draft: () => agentInputBox(leaf),
+      // 지금도 화면에 Claude 가 떠 있는가 (tmux 메뉴 등으로 벗어나면 채팅을 닫는다)
+      isAgentScreen: () => paneShowsAgent(leaf),
       paneKey: () => visiblePaneId(leaf),
       onBackToTerminal: () => toggleClaudeChat(leaf)
     });

@@ -74,6 +74,12 @@ app.whenReady().then(async () => {
     await js(`(() => { const b = activeLeaf()._chatBtn; return !!b && !b.classList.contains('hidden') && b.textContent.includes('채팅') })()`));
 
   // 채팅 화면 열기
+  /*
+   * 이 검사는 가짜 화면(bash)에 대고 돈다. 실제 앱은 "화면에서 Claude 가 사라지면"
+   * 채팅을 닫는데, 여기서는 화면을 수시로 지우므로 그 판단만 켜 둔다.
+   * (그 동작 자체는 아래 "터미널이 Claude 를 벗어나면 채팅도 닫힌다" 에서 따로 본다)
+   */
+  await js('paneShowsAgent = () => true; true');
   await js('toggleClaudeChat(activeLeaf()); true');
   await sleep(2200);
 
@@ -228,16 +234,21 @@ app.whenReady().then(async () => {
     return t })()`);
   ok('위를 보고 있을 때만 머리줄이 상태를 알려 준다', away.includes('작업 중'), JSON.stringify(away));
 
-  // 중단 버튼
+  // 멈춤 단추 — 입력창(전송) 왼쪽에 붙어 있고, 돌고 있을 때만 보인다
+  ok('돌고 있으면 전송 버튼 옆에 멈춤 단추가 보인다',
+    (await js(`(() => { const r = activeLeaf().chat.el; const b = r.querySelector('.ccv-stopbtn');
+      const foot = r.querySelector('.ccv-foot');
+      return Boolean(b) && !b.classList.contains('hidden') && foot.contains(b)
+        && b.nextElementSibling === r.querySelector('.ccv-send') })()`)) === true);
   const stopFile = path.join(path.dirname(FIXTURE), 'stop.txt');
   await js('(() => { api.ssh.write(activeLeaf().sessionId, ' + JSON.stringify('cat -v > ' + stopFile + String.fromCharCode(13)) + '); return true })()');
   await sleep(500);
-  await js(`(() => { activeLeaf().chat.el.querySelector('.ccv-work-stop').click(); return true })()`);
+  await js(`(() => { activeLeaf().chat.el.querySelector('.ccv-stopbtn').click(); return true })()`);
   await sleep(400);
-  await js(`(() => { api.ssh.write(activeLeaf().sessionId, '\\r\\x04'); return true })()`);
+  await js(`(() => { api.ssh.write(activeLeaf().sessionId, String.fromCharCode(13, 4)); return true })()`);
   await sleep(700);
   const stopped = fs.existsSync(stopFile) ? fs.readFileSync(stopFile, 'utf8').trim() : '(없음)';
-  ok('중단 버튼이 Esc 를 보낸다', stopped.includes('^['), JSON.stringify(stopped));
+  ok('멈춤 단추가 Esc 를 보낸다', stopped.includes('^['), JSON.stringify(stopped));
 
   // 끝나면 "완료", 끊으면 "중단됨" 이 같은 자리에 남아야 한다
   await js(`(() => { const l = activeLeaf(); l.busy = true; l.chat.sync(); return true })()`);
@@ -247,9 +258,9 @@ app.whenReady().then(async () => {
   const done = await js(`(() => { const r = activeLeaf().chat.el; const e = r.querySelector('.ccv-work');
     return { 보임: !e.classList.contains('hidden'), 완료표시: e.classList.contains('ccv-done'),
              글: r.querySelector('.ccv-work-text').textContent,
-             중단버튼: !r.querySelector('.ccv-work-stop').classList.contains('hidden') } })()`);
+             멈춤단추: !r.querySelector('.ccv-stopbtn').classList.contains('hidden') } })()`);
   ok('끝나면 "완료" 로 남는다', done.보임 && done.완료표시 && done.글.includes('완료'), JSON.stringify(done));
-  ok('끝난 뒤에는 중단 버튼을 감춘다', done.중단버튼 === false);
+  ok('끝난 뒤에는 멈춤 단추를 감춘다', done.멈춤단추 === false);
   ok('걸린 시간이 함께 나온다', /\d+초|\d+분/.test(done.글), done.글);
 
   // ESC 로 끊었을 때
@@ -267,8 +278,8 @@ app.whenReady().then(async () => {
   const again = await js(`(() => { const r = activeLeaf().chat.el; const e = r.querySelector('.ccv-work');
     return { 작업중: !e.classList.contains('ccv-done') && !e.classList.contains('ccv-cancel'),
              글: r.querySelector('.ccv-work-text').textContent,
-             중단버튼: !r.querySelector('.ccv-work-stop').classList.contains('hidden') } })()`);
-  ok('다시 시작하면 작업 중으로 돌아온다', again.작업중 && again.중단버튼, JSON.stringify(again));
+             멈춤단추: !r.querySelector('.ccv-stopbtn').classList.contains('hidden') } })()`);
+  ok('다시 시작하면 작업 중으로 돌아온다', again.작업중 && again.멈춤단추, JSON.stringify(again));
   await js(`(() => { const l = activeLeaf(); l.busy = false; l.cancelAt = 0; l.chat.sync(); return true })()`);
   await sleep(300);
 
@@ -487,6 +498,25 @@ app.whenReady().then(async () => {
   const box3 = await js(`JSON.stringify(agentInputBox(activeLeaf()))`);
   ok('옛 모양(│ > 글 │) 상자도 읽는다', JSON.parse(box3 || 'null') && JSON.parse(box3).text === '옛 모양 상자', box3);
 
+  // Claude 가 띄워 둔 추천 문구는 흐린 글씨(\x1b[2m)다 — 사람이 친 글과 구별한다
+  await js(`(() => { const l = activeLeaf(); const CR = String.fromCharCode(13, 10); const E = String.fromCharCode(27);
+    l.term.write(E + '[2J' + E + '[H' + ${JSON.stringify(RULE)} + CR
+      + '\u276f ' + E + '[2m' + '업데이트해서 확인해볼게' + E + '[0m' + CR
+      + ${JSON.stringify(RULE)} + CR);
+    return true })()`);
+  await sleep(300);
+  const boxGhost = await js(`JSON.stringify(agentInputBox(activeLeaf()))`);
+  ok('흐린 추천 문구는 글이 아니라 안내로 읽는다',
+    JSON.parse(boxGhost || 'null') && JSON.parse(boxGhost).text === '' &&
+      JSON.parse(boxGhost).hint === '업데이트해서 확인해볼게', boxGhost);
+
+  // 사람이 친 글(보통 밝기)은 그대로 글이다
+  await js(drawLines([RULE, '\u276f 사람이 친 글', RULE]));
+  await sleep(300);
+  const boxReal = await js(`JSON.stringify(agentInputBox(activeLeaf()))`);
+  ok('보통 밝기의 글은 그대로 읽는다',
+    JSON.parse(boxReal || 'null') && JSON.parse(boxReal).text === '사람이 친 글' && !JSON.parse(boxReal).hint, boxReal);
+
   await js(drawLines(['그냥 셸 출력입니다', '$ ls -la', 'total 0']));
   await sleep(300);
   const box4 = await js(`JSON.stringify(agentInputBox(activeLeaf()))`);
@@ -521,8 +551,9 @@ app.whenReady().then(async () => {
       tty: () => '',
       screen: () => [],
       draft: () => window.__draft,
+      isAgentScreen: () => window.__agentScreen !== false,
       paneKey: () => '%sync',
-      onBackToTerminal: () => {}
+      onBackToTerminal: () => { window.__left = true; }
     });
     document.body.appendChild(window.__chat.el);
     return true })()`);
@@ -600,6 +631,57 @@ app.whenReady().then(async () => {
   const afterSend = await js(`JSON.stringify({ 입력창: ${syncTa}.value, 보낸것: window.__sent })`);
   ok('보내면 입력창이 비워지고 Enter 까지 간다',
     JSON.parse(afterSend).입력창 === '' && JSON.parse(afterSend).보낸것.join('').includes('보낼 글'), afterSend);
+
+  /*
+   * 이미 터미널 입력칸에 들어가 있는 글은 다시 보내지 않는다.
+   * (쓰는 동안 맞춰 두었는데 보낼 때 통째로 또 보내서, 같은 말이 두 번 들어갔다)
+   */
+  await setDraft('이미 들어가 있는 글');
+  await js(`(() => { window.__sent = []; const ta = ${syncTa};
+    ta.value = '이미 들어가 있는 글'; window.__chat.el.querySelector('.ccv-send').click(); return true })()`);
+  await sleep(400);
+  const dup = JSON.parse((await js(`JSON.stringify(window.__sent)`)) || '[]');
+  ok('이미 들어간 글을 또 보내지 않는다 (Enter 만)', dup.join('') === String.fromCharCode(13),
+    JSON.stringify(dup));
+
+  // 반만 들어가 있으면 모자란 만큼만 채우고 보낸다
+  await setDraft('안녕하');
+  await js(`(() => { window.__sent = []; const ta = ${syncTa};
+    ta.value = '안녕하세요'; window.__chat.el.querySelector('.ccv-send').click(); return true })()`);
+  await sleep(400);
+  const part = JSON.parse((await js(`JSON.stringify(window.__sent)`)) || '[]');
+  ok('반만 들어가 있으면 나머지만 채워 보낸다', part.join('') === '세요' + String.fromCharCode(13),
+    JSON.stringify(part));
+
+  // Claude 가 띄워 둔 추천 문구는 "글" 이 아니라 회색 안내로만
+  await js(`(() => { window.__draft = { text: '', rows: 1, hint: '업데이트해서 확인해볼게' };
+    const ta = ${syncTa}; ta.value = ''; return true })()`);
+  await sleep(900);
+  const ghost = await js(`JSON.stringify({ 값: ${syncTa}.value, 안내: ${syncTa}.placeholder })`);
+  ok('추천 문구는 입력된 글이 아니라 회색 안내로 뜬다',
+    JSON.parse(ghost).값 === '' && JSON.parse(ghost).안내 === '업데이트해서 확인해볼게', ghost);
+  // 추천이 사라지면 안내도 원래대로
+  await js(`(() => { window.__draft = { text: '', rows: 1, hint: '' }; return true })()`);
+  await sleep(900);
+  const noGhost = await js(`${syncTa}.placeholder`);
+  ok('추천이 사라지면 안내도 원래대로', String(noGhost).includes('메시지 입력'), JSON.stringify(noGhost));
+
+  // 터미널이 Claude 화면을 벗어나면 채팅도 따라 나간다 (Ctrl+B s 로 tmux 메뉴 등)
+  await js(`(() => { window.__left = false; window.__agentScreen = true; return true })()`);
+  await sleep(700);
+  await js(`(() => { window.__agentScreen = false; return true })()`);
+  await sleep(2200);
+  ok('터미널이 Claude 를 벗어나면 채팅도 닫힌다', (await js(`window.__left === true`)) === true);
+  // 한 번도 Claude 화면을 못 본 채팅은 함부로 닫지 않는다
+  const neverSaw = await js(`(() => { window.__left2 = false;
+    const c = window.ClaudeChat.create({ sessionId: () => activeLeaf().sessionId, write: () => {},
+      isReady: () => true, isWaiting: () => false, draft: () => null,
+      isAgentScreen: () => false, transcript: () => '', paneKey: () => '%never',
+      onBackToTerminal: () => { window.__left2 = true; } });
+    document.body.appendChild(c.el); window.__never = c; return true })()`);
+  await sleep(2200);
+  ok('Claude 화면을 본 적 없으면 닫지 않는다', (await js(`window.__left2 === false`)) === true, String(neverSaw));
+  await js(`(() => { window.__never.dispose(); window.__never.el.remove(); return true })()`);
 
   await js(`(() => { window.__chat.dispose(); window.__chat.el.remove(); return true })()`);
   await sleep(200);

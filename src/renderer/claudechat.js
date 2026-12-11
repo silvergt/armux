@@ -159,12 +159,7 @@ window.ClaudeChat = (function () {
     workDot.className = 'ccv-work-dot';
     const workText = document.createElement('span');
     workText.className = 'ccv-work-text';
-    const workStop = document.createElement('button');
-    workStop.className = 'ccv-work-stop';
-    workStop.textContent = '중단';
-    workStop.title = '지금 작업을 끊습니다 (Esc)';
-    workStop.addEventListener('click', () => opts.write('\x1b'));
-    workRow.append(workDot, workText, workStop);
+    workRow.append(workDot, workText);
     work.appendChild(workRow);
 
     /* ------------------------------- 입력창 ------------------------------- */
@@ -174,10 +169,19 @@ window.ClaudeChat = (function () {
     ta.className = 'ccv-input';
     ta.rows = 1;
     ta.placeholder = '메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈)';
+    // 작업을 끊는 단추 — 돌고 있을 때만 보인다 (전송 버튼 바로 왼쪽)
+    const stop = document.createElement('button');
+    stop.className = 'ccv-stopbtn hidden';
+    stop.title = '지금 작업을 멈춥니다 (Esc)';
+    stop.setAttribute('aria-label', '작업 멈춤');
+    stop.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">' +
+      '<rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"></rect></svg>';
+    stop.addEventListener('click', () => opts.write('\x1b'));
+
     const send = document.createElement('button');
     send.className = 'ccv-send';
     send.textContent = '전송';
-    foot.append(ta, send);
+    foot.append(ta, stop, send);
 
     log.appendChild(work); // 대화의 맨 끝 (새 글이 오면 다시 끝으로 옮긴다)
     root.append(head, log, newBtn, ask, foot);
@@ -437,6 +441,9 @@ window.ClaudeChat = (function () {
     let inFlight = false;
     let resolvedAt = 0; // 마지막으로 "어느 대화인가" 를 서버에 물어본 시각
     let gone = false; // 이 판의 대화가 다른 세션으로 넘어갔는데 그 기록이 없는 상태
+    let hint = ''; // 터미널 입력칸에 흐리게 떠 있는 추천 문구 (회색 안내로만 쓴다)
+    let notAgentSince = 0; // 화면에서 Claude 가 사라진 시각 (조금 기다렸다 터미널로 돌아간다)
+    let sawAgent = false; // 이 채팅이 열린 뒤 Claude 화면을 한 번이라도 봤는가
 
     async function tick() {
       if (dead || inFlight) return; // 앞 요청이 아직 안 끝났으면 겹쳐 보내지 않는다
@@ -623,12 +630,13 @@ window.ClaudeChat = (function () {
       const ready = !opts.isReady || opts.isReady();
       ta.disabled = !ready;
       send.disabled = !ready;
-      ta.placeholder = ready
-        ? '메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈)'
-        : '터미널이 연결되어 있지 않아 보낼 수 없습니다';
+      ta.placeholder = !ready
+        ? '터미널이 연결되어 있지 않아 보낼 수 없습니다'
+        : hint || '메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈)';
       foot.classList.toggle('ccv-off', !ready);
       syncAsk(waiting);
       const live = syncWorking(busy); // 지금 정말 일하는 중인가 (상태줄까지 보고 판단한 값)
+      stop.classList.toggle('hidden', !live); // 돌고 있을 때만 멈춤 단추
       /*
        * 머리줄의 상태 글자는 대화 끝의 상태 줄이 화면 밖으로 밀렸을 때만 쓴다.
        * 둘 다 보이면 같은 말이 두 번 뜬다 (웹 Claude 에는 머리줄 표시가 없다).
@@ -688,7 +696,6 @@ window.ClaudeChat = (function () {
         lastResult = null;
         work.classList.remove('hidden');
         work.classList.remove('ccv-done', 'ccv-cancel');
-        workStop.classList.remove('hidden');
         workText.textContent = line || '작업 중…';
         after();
         return true;
@@ -711,7 +718,6 @@ window.ClaudeChat = (function () {
       work.classList.remove('hidden');
       work.classList.toggle('ccv-done', lastResult.kind === 'done');
       work.classList.toggle('ccv-cancel', lastResult.kind === 'cancel');
-      workStop.classList.add('hidden'); // 끝난 일은 끊을 것이 없다
       const span = fmtSpan(lastResult.ms);
       const tok = lastResult.tokens ? ` · ${lastResult.tokens}` : '';
       workText.textContent = lastResult.kind === 'done' ? `✓ 완료 · ${span}${tok}` : `⨯ 중단됨 · ${span}${tok}`;
@@ -728,12 +734,13 @@ window.ClaudeChat = (function () {
       ta.style.height = '';
       lastPulled = ''; // 터미널 입력칸도 Enter 로 비워진다
       /*
-       * 사람이 친 것과 똑같이 그 판의 터미널로 넣는다.
-       * 여러 줄은 "붙여넣기" 로 감싸야 한다 — 그냥 넣으면 줄마다 Enter 가 되어
-       * 문장이 토막 난 채로 여러 번 전송된다.
+       * 터미널 입력칸에는 이미 같은 글이 들어가 있다(쓰는 동안 맞춰 두었다).
+       * 그걸 모르고 통째로 다시 보내면 같은 말이 두 번 들어간다 — 모자란 만큼만
+       * 채우고 Enter 를 누른다. 터미널 쪽을 읽을 수 없으면 예전처럼 통째로 보낸다.
        */
-      if (text.includes('\n')) opts.write(`\x1b[200~${text}\x1b[201~\r`);
-      else opts.write(`${text}\r`);
+      const d = termDraft();
+      const keys = d ? fillKeys(d.text, text) : rawKeys(text);
+      opts.write(`${keys}\r`);
       lastChangeAt = Date.now(); // 방금 보냈으니 한동안 자주 들여다본다
       reschedule();
       setTimeout(tick, 350);
@@ -841,6 +848,24 @@ window.ClaudeChat = (function () {
       pushTimer = setTimeout(pushDraft, 260);
     }
 
+    /** 글 하나를 그대로 치는 키 (여러 줄은 붙여넣기로 감싼다) */
+    function rawKeys(text) {
+      if (!text) return '';
+      return text.includes('\n') ? `\x1b[200~${text}\x1b[201~` : text;
+    }
+
+    /**
+     * 터미널 입력칸이 from 일 때 to 가 되게 하는 키.
+     * 같은 앞부분은 두고, 남는 만큼 지우고, 모자란 만큼 친다.
+     */
+    function fillKeys(from, to) {
+      let p = 0;
+      while (p < from.length && p < to.length && from[p] === to[p]) p += 1;
+      const del = from.length - p;
+      if (del > 400) return rawKeys(to); // 화면을 잘못 읽은 것이다 — 함부로 지우지 않는다
+      return '\x7f'.repeat(del) + rawKeys(to.slice(p));
+    }
+
     /** 채팅에 쓴 글을 터미널 입력칸에도 넣는다 (다른 부분만 고쳐 넣는다) */
     function pushDraft() {
       if (dead || composing) return;
@@ -850,13 +875,7 @@ window.ClaudeChat = (function () {
       const want = ta.value;
       if (d.text === want) return;
       if (d.rows > 1 && d.text.replace(/\n/g, '') === want.replace(/\n/g, '')) return; // 접혔을 뿐
-      let p = 0;
-      while (p < d.text.length && p < want.length && d.text[p] === want[p]) p += 1;
-      const del = d.text.length - p;
-      if (del > 400) return; // 이만큼 지울 일은 없다 — 화면을 잘못 읽은 것이다
-      let seq = '\x7f'.repeat(del);
-      const add = want.slice(p);
-      if (add) seq += add.includes('\n') ? `\x1b[200~${add}\x1b[201~` : add;
+      const seq = fillKeys(d.text, want);
       if (seq) opts.write(seq);
       lastPulled = want;
     }
@@ -866,6 +885,11 @@ window.ClaudeChat = (function () {
       if (dead || composing) return;
       const d = termDraft();
       if (!d) return;
+      // Claude 가 띄워 둔 추천 문구는 "글" 이 아니라 "안내" 로 (회색으로만 비친다)
+      if (hint !== (d.hint || '')) {
+        hint = d.hint || '';
+        updateState();
+      }
       if (d.text === ta.value) {
         lastPulled = d.text;
         return;
@@ -901,7 +925,32 @@ window.ClaudeChat = (function () {
       if (!root.isConnected || root.offsetParent === null) return; // 가려져 있으면 쉰다
       updateState();
       pullDraft(); // 터미널에 쓴 글을 채팅 입력창에도
+      leaveIfNotAgent(); // 터미널이 Claude 를 벗어났으면 따라 나간다
     }, 400);
+
+    /*
+     * 터미널 화면이 Claude 를 벗어나면(Ctrl+B s 로 tmux 메뉴를 열거나 다른 창으로
+     * 넘어가면) 채팅 화면도 같이 내려온다. 프로세스는 그대로라 "claude 가 도는 판"
+     * 이지만, 지금 보고 있는 화면이 Claude 가 아니면 채팅만 떠 있어 봐야 소용없다.
+     * 한두 프레임 다시 그리는 사이를 넘기려고 잠깐(1.2초) 기다렸다 나간다.
+     */
+    function leaveIfNotAgent() {
+      if (!opts.isAgentScreen || !opts.onBackToTerminal) return;
+      if (opts.isAgentScreen()) {
+        sawAgent = true;
+        notAgentSince = 0;
+        return;
+      }
+      // 한 번도 Claude 화면을 본 적이 없으면 내보내지 않는다 (잘못 짚고 쫓아내지 않게)
+      if (!sawAgent) return;
+      if (!notAgentSince) {
+        notAgentSince = Date.now();
+        return;
+      }
+      if (Date.now() - notAgentSince < 1200) return;
+      notAgentSince = 0;
+      opts.onBackToTerminal();
+    }
     tick();
 
     return {
