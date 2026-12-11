@@ -176,7 +176,7 @@ window.ClaudeChat = (function () {
     stop.setAttribute('aria-label', '작업 멈춤');
     stop.innerHTML = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">' +
       '<rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"></rect></svg>';
-    stop.addEventListener('click', () => opts.write('\x1b'));
+    stop.addEventListener('click', () => (opts.interrupt ? opts.interrupt() : opts.write('\x1b')));
 
     const send = document.createElement('button');
     send.className = 'ccv-send';
@@ -425,6 +425,18 @@ window.ClaudeChat = (function () {
       const ctx = ref || mainCtx;
       if (it.uuid && seen.has(it.uuid)) return;
       if (it.uuid) seen.add(it.uuid);
+      /*
+       * armux 세션 스트림에만 있는 줄 — 한 턴이 끝났는지, 세션이 끝났는지.
+       * (그릴 것이 없는 줄이므로 아래 판정들보다 먼저 가른다. blocks 가 비면
+       *  "생각만 있는 메시지" 로 잘못 읽혀 그대로 사라진다)
+       */
+      if (it.role === 'meta') {
+        if (it.meta === 'end' || it.meta === 'exited' || it.meta === 'error') {
+          streamBusy = false;
+          updateState();
+        }
+        if (!it.blocks.length) return;
+      }
       // 생각만 있는 메시지는 "생각 보기" 를 켰을 때만 (안 그러면 빈 줄만 남는다)
       const onlyThinking = it.blocks.every((b) => b.t === 'thinking');  // 소식과 섞이는 일은 없다
       if (onlyThinking && !showThinking) {
@@ -560,6 +572,7 @@ window.ClaudeChat = (function () {
     let resolvedAt = 0; // 마지막으로 "어느 대화인가" 를 서버에 물어본 시각
     let gone = false; // 이 판의 대화가 다른 세션으로 넘어갔는데 그 기록이 없는 상태
     let hint = ''; // 터미널 입력칸에 흐리게 떠 있는 추천 문구 (회색 안내로만 쓴다)
+    let streamBusy = false; // armux 세션: 보낸 뒤 "끝남" 줄이 올 때까지 작업 중
     let notAgentSince = 0; // 화면에서 Claude 가 사라진 시각 (조금 기다렸다 터미널로 돌아간다)
     let sawAgent = false; // 이 채팅이 열린 뒤 Claude 화면을 한 번이라도 봤는가
 
@@ -575,6 +588,17 @@ window.ClaudeChat = (function () {
          * tmux 창을 바꿨으면 그 창의 claude 로 갈아탄다.
          * (한 연결 안에서 창마다 claude 를 돌리는 경우 — 보고 있는 것과 채팅이 달라지면 안 된다)
          */
+        /*
+         * armux 세션은 우리가 띄운 것이라 기록 파일을 이미 안다.
+         * (붙어 보기 모드에서만 "어느 대화인가" 를 찾아야 한다)
+         */
+        if (opts.fixedFile) {
+          if (!file) {
+            file = opts.fixedFile();
+            title.title = file;
+            if (!file) return;
+          }
+        } else {
         const key = opts.paneKey ? opts.paneKey() : null;
         const hookedNow = (opts.transcript && opts.transcript()) || '';
         let paneChanged = false;
@@ -640,6 +664,7 @@ window.ClaudeChat = (function () {
             return;
           }
         }
+        } // fixedFile 분기 끝
         /*
          * 처음에는 "최근 몇 개" 만 가져와 바로 그린다.
          * 예전에는 뒤에서 400KB 를 통째로 가져와 수백 개를 한 번에 그렸는데, 원격
@@ -745,7 +770,7 @@ window.ClaudeChat = (function () {
     });
 
     function updateState() {
-      const busy = opts.isBusy && opts.isBusy();
+      const busy = streamBusy || (opts.isBusy && opts.isBusy());
       const waiting = opts.isWaiting && opts.isWaiting();
       // 머리줄: 무엇이 답하고 있는지(모델)와, 글을 보낼 수 있는 상태인지
       const mn = modelName(lastModel);
@@ -861,9 +886,15 @@ window.ClaudeChat = (function () {
        * 그걸 모르고 통째로 다시 보내면 같은 말이 두 번 들어간다 — 모자란 만큼만
        * 채우고 Enter 를 누른다. 터미널 쪽을 읽을 수 없으면 예전처럼 통째로 보낸다.
        */
-      const d = termDraft();
-      const keys = d ? fillKeys(d.text, text) : rawKeys(text);
-      opts.write(`${keys}\r`);
+      if (opts.send) {
+        // armux 세션: 터미널에 치는 것이 아니라 그 세션으로 한 줄을 보낸다
+        streamBusy = true;
+        opts.send(text);
+      } else {
+        const d = termDraft();
+        const keys = d ? fillKeys(d.text, text) : rawKeys(text);
+        opts.write(`${keys}\r`);
+      }
       lastChangeAt = Date.now(); // 방금 보냈으니 한동안 자주 들여다본다
       reschedule();
       setTimeout(tick, 350);

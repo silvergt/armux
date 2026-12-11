@@ -32,6 +32,13 @@ contextBridge.exposeInMainWorld('armux', {
   /** 터미널에서 도는 Claude 를 채팅 화면으로 보기 */
   claudechat: {
     find: (payload) => ipcRenderer.invoke('claudechat:find', payload),
+    // armux 세션 (서버에서 헤드리스로 도는 Claude)
+    agentInstall: (sessionId) => ipcRenderer.invoke('agent:install', { sessionId }),
+    agentStart: (payload) => ipcRenderer.invoke('agent:start', payload),
+    agentList: (sessionId) => ipcRenderer.invoke('agent:list', { sessionId }),
+    agentSend: (sessionId, id, text) => ipcRenderer.invoke('agent:send', { sessionId, id, text }),
+    agentInterrupt: (sessionId, id) => ipcRenderer.invoke('agent:interrupt', { sessionId, id }),
+    agentStop: (sessionId, id) => ipcRenderer.invoke('agent:stop', { sessionId, id }),
     read: (payload) => ipcRenderer.invoke('claudechat:read', payload)
   },
 

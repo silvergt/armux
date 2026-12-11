@@ -78,6 +78,29 @@ const cut = (s) => {
 function compact(line) {
   let d;
   try { d = JSON.parse(line); } catch (e) { return null; }
+  /*
+   * armux 세션(헤드리스)에서 오는 줄들. 대화 기록에는 없고 스트림에만 있다.
+   *   result       — 한 턴이 끝났다 (스피너를 내리는 근거)
+   *   armux        — 중계기가 남긴 소식 (시작·끝남·오류)
+   * 그릴 것이 없는 줄은 blocks 를 비워 돌려주고, 화면 쪽에서 상태로만 쓴다.
+   */
+  if (d.type === 'result') {
+    return { uuid: d.uuid, role: 'meta', meta: 'end', ts: d.timestamp || '', blocks: [] };
+  }
+  if (d.type === 'armux') {
+    const msg = d.event === 'exited'
+      ? '이 세션이 끝났습니다'
+      : d.event === 'error'
+        ? '세션 오류: ' + String(d.message || '')
+        : '';
+    return {
+      uuid: d.uuid,
+      role: 'meta',
+      meta: d.event || 'armux',
+      ts: d.timestamp || '',
+      blocks: msg ? [{ t: 'note', text: msg }] : []
+    };
+  }
   if (d.type !== 'user' && d.type !== 'assistant') return null;
   // 하위 에이전트(sub agent)의 속 대화는 본 대화에 섞지 않는다
   if (d.isSidechain) return null;
@@ -165,7 +188,7 @@ function compact(line) {
       }
     }
   }
-  if (!blocks.length) return null;
+  if (!blocks.length) return null; // 그릴 것이 없는 보통 줄은 버린다 (meta 는 위에서 이미 돌려줬다)
   // 모델 이름은 화면 위에 "무엇이 답하고 있는지" 를 적는 데 쓴다
   const model = (d.message || {}).model || '';
   return { uuid: d.uuid, role: d.type, ts: d.timestamp || '', model, blocks };

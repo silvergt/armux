@@ -20,6 +20,7 @@ const dropfiles = require('./dropfiles');
 const codexinfo = require('./codexinfo');
 const codexhooks = require('./codexhooks');
 const claudechat = require('./claudechat');
+const agentsession = require('./agentsession');
 
 /*
  * 마지막 방어막.
@@ -805,6 +806,17 @@ ipcMain.handle('perf:main', () => perfSamples);
 // 터미널에서 도는 Claude 의 대화 기록을 찾아서 / 새로 붙은 만큼 읽어 온다
 ipcMain.handle('claudechat:find', (e, { sessionId, cwd, tty, hint, screen }) =>
   claudechat.find(sessionId, cwd, tty, hint, screen));
+
+/*
+ * armux 세션 — 서버에서 Claude 를 헤드리스로 돌린다 (tmux 안이라 끊겨도 계속 돈다).
+ * 화면을 읽지 않고 오가는 줄(JSON)만 주고받으므로 추측할 것이 없다.
+ */
+ipcMain.handle('agent:install', (e, { sessionId }) => agentsession.install(sessionId));
+ipcMain.handle('agent:start', (e, { sessionId, ...opts }) => agentsession.start(sessionId, opts));
+ipcMain.handle('agent:list', (e, { sessionId }) => agentsession.list(sessionId));
+ipcMain.handle('agent:send', (e, { sessionId, id, text }) => agentsession.send(sessionId, id, text));
+ipcMain.handle('agent:interrupt', (e, { sessionId, id }) => agentsession.interrupt(sessionId, id));
+ipcMain.handle('agent:stop', (e, { sessionId, id }) => agentsession.stop(sessionId, id));
 ipcMain.handle('claudechat:read', (e, { sessionId, file, mode, pos, n }) => claudechat.read(sessionId, file, { mode, pos, n }));
 
 /* ------------------------------ HTML 웹으로 보기 ------------------------------ */

@@ -3474,6 +3474,122 @@ function toggleClaudeChat(leaf) {
   leaf.chat.focus();
 }
 
+/* ---------------------------- armux 세션 (헤드리스) ---------------------------- */
+/*
+ * "붙어 보기" 와 다른 길이다.
+ *   붙어 보기   — tmux 안에서 도는 Claude 의 화면을 읽어 비춘다 (추측이 많다)
+ *   armux 세션 — 우리가 번호를 정해 Claude 를 헤드리스로 띄우고, 오가는 줄만 주고받는다
+ *
+ * 띄우는 자리는 여전히 tmux 안이라, 연결이 끊겨도 서버에서 계속 돈다.
+ * 다시 붙을 때는 기록 파일을 마지막 바이트부터 이어 읽는다.
+ */
+function agentHhmm(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 이 판에서 armux 세션을 고르거나 새로 띄운다 */
+async function openAgentSession(leaf, anchor) {
+  if (!leaf || leaf.mode !== 'terminal' || leaf.status !== 'ready' || !leaf.sessionId) {
+    el.statusLeft.textContent = '접속이 끝난 터미널 판에서만 Claude 세션을 띄울 수 있습니다.';
+    return;
+  }
+  el.statusLeft.textContent = 'Claude 세션을 준비하는 중…';
+  const inst = await api.claudechat.agentInstall(leaf.sessionId);
+  if (!inst || !inst.ok) {
+    el.statusLeft.textContent =
+      inst && inst.error === 'no-node'
+        ? '이 서버에서 node 를 찾지 못했습니다 (Claude 세션에는 node 가 필요합니다).'
+        : `Claude 세션을 준비하지 못했습니다: ${(inst && inst.error) || '알 수 없는 이유'}`;
+    return;
+  }
+  const got = await api.claudechat.agentList(leaf.sessionId);
+  const live = ((got && got.items) || []).filter((x) => x.alive);
+  const items = [['＋  새 Claude 세션', () => startAgentSession(leaf)]];
+  if (live.length) {
+    items.push(['-']);
+    for (const s of live) {
+      items.push([`✳  ${s.cwd || '~'} · ${agentHhmm(s.at || s.startedAt)}`, () => openAgentChat(leaf, s)]);
+    }
+  }
+  el.statusLeft.textContent = '';
+  const at = anchor || { x: 120, y: 120 };
+  showContextMenu(at.x, at.y, items, { alignRight: Boolean(anchor) });
+}
+
+/** 새 세션을 띄운다 (판의 작업 폴더에서) */
+async function startAgentSession(leaf) {
+  el.statusLeft.textContent = 'Claude 를 띄우는 중…';
+  const res = await api.claudechat.agentStart({
+    sessionId: leaf.sessionId,
+    cwd: (leaf.probe && leaf.probe.cwd) || ''
+  });
+  if (!res || !res.ok) {
+    el.statusLeft.textContent = `띄우지 못했습니다: ${(res && res.error) || '알 수 없는 이유'}`;
+    return;
+  }
+  el.statusLeft.textContent = `Claude 세션 시작 (${res.tmux} — 끊겨도 계속 돕니다)`;
+  openAgentChat(leaf, res);
+}
+
+/** 그 세션의 대화를 이 판에 띄운다 */
+function openAgentChat(leaf, info) {
+  const body = leaf.el.querySelector('.pane-body');
+  if (leaf.chat) {
+    try {
+      leaf.chat.dispose();
+    } catch (e) {
+      /* 이미 정리됐으면 그만 */
+    }
+    leaf.chat.el.remove();
+    leaf.chat = null;
+  }
+  leaf.agent = { session: info.session, out: info.out, cwd: info.cwd || '' };
+  leaf.chat = window.ClaudeChat.create({
+    sessionId: () => leaf.sessionId,
+    // 우리가 띄운 세션이라 기록 파일을 이미 안다 (어느 대화인지 찾을 일이 없다)
+    fixedFile: () => leaf.agent && leaf.agent.out,
+    send: (text) => api.claudechat.agentSend(leaf.sessionId, leaf.agent.session, text),
+    interrupt: () => api.claudechat.agentInterrupt(leaf.sessionId, leaf.agent.session),
+    write: () => {}, // 키를 흉내 내 넣지 않는다
+    isReady: () => leaf.status === 'ready' && Boolean(leaf.sessionId),
+    attachFiles: (paths) => uploadForChat(leaf, paths),
+    attachClipboardImage: () => clipboardImageForChat(leaf),
+    pathForFile: (f) => api.util.pathForFile(f),
+    onBackToTerminal: () => closeAgentChat(leaf)
+  });
+  body.appendChild(leaf.chat.el);
+  leaf.chatOpen = true;
+  leaf.chat.el.classList.remove('hidden');
+  const host = leaf.el.querySelector('.pane-term');
+  if (host) host.classList.add('hidden');
+  syncChatButton(leaf);
+  leaf.chat.refresh();
+  leaf.chat.focus();
+}
+
+/** 터미널 화면으로 돌아간다 (세션은 서버에서 계속 돈다) */
+function closeAgentChat(leaf) {
+  leaf.chatOpen = false;
+  if (leaf.chat) {
+    try {
+      leaf.chat.dispose();
+    } catch (e) {
+      /* 이미 정리됐으면 그만 */
+    }
+    leaf.chat.el.remove();
+    leaf.chat = null;
+  }
+  leaf.agent = null;
+  const host = leaf.el.querySelector('.pane-term');
+  if (host) host.classList.remove('hidden');
+  syncChatButton(leaf);
+  fitLeaf(leaf);
+  if (leaf.term) leaf.term.focus();
+}
+
 /** 📁 탭 선택 (고정 상태면 왼쪽 패널에 포커스만 준다) */
 function selectExplorer(group) {
   if (!ensureExplorer(group)) return;
@@ -6039,6 +6155,11 @@ function openPaneModeMenu(leaf, ev) {
     }
   ];
   const grp = state.groups.find((g) => g.id === leaf.groupId);
+  // armux 가 띄우는 Claude 세션 (화면을 읽지 않고 줄만 주고받는다)
+  if (leaf.mode === 'terminal') {
+    items.push(['✳  Claude 세션', () => openAgentSession(leaf, anchor)]);
+    items.push(['-']);
+  }
   items.push(row('🌐  웹페이지', 'web'));
   items.push(row('✳  AI 채팅', 'ai'));
   items.push(row('📝  메모', 'notes'));
