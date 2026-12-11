@@ -74,7 +74,9 @@ const T = [
   ['훅 busy',                          'claude', 'claude', ['claude'], 'busy',  'busy',  false, false, false],
   ['★ 훅 busy 는 화면이 조용해도 유지 (거짓 완료 금지)', 'claude','claude',['claude'],'busy','busy', false, false, false],
   ['훅 idle',                          'claude', 'claude', ['claude'], 'idle',  'idle',  false, false, false],
-  ['★ 훅 idle 은 화면에 흔적이 남아도 대기',  'claude', 'claude', ['claude'], 'idle',  'idle',  false, true,  false],
+  // screenAge: 화면에서 상태줄을 본 것이 '몇 ms 전' 인가. 훅(60초 전)보다 오래됐으면 흔적일 뿐이다
+  ['★ 훅 idle 전에 본 화면 흔적은 무시',   'claude', 'claude', ['claude'], 'idle',  'idle',  false, true,  90000],
+  ['★ 훅 idle 뒤에 화면이 다시 돌면 작업 중', 'claude', 'claude', ['claude'], 'idle',  'busy',  false, true,  0],
   ['훅 alert (입력·권한 대기)',           'claude', 'claude', ['claude'], 'alert', 'alert', false, false, false],
   ['★ 안 보이는 창, 관찰기가 상태줄 읽음',   'claude', 'claude', ['claude'], null,    'busy',  false, true,  false, false],
   ['★ 안 보이는 창, 훅 busy',            'claude', 'claude', ['claude'], 'busy',  'busy',  false, false, false, false],
@@ -109,12 +111,14 @@ app.whenReady().then(async () => {
     `(()=>{
     const cases = ${JSON.stringify(T)};
     const out = [];
-    for (const [name, cmd, argv, chain, sig, want, idle, working, _unused, visible] of cases) {
-      const leaf = { hookByPane: Object.create(null), hookAtByPane: Object.create(null), screenBusyAt: 0 };
+    for (const [name, cmd, argv, chain, sig, want, idle, working, screenAge, visible] of cases) {
+      const leaf = { hookByPane: Object.create(null), hookAtByPane: Object.create(null),
+        paneWas: Object.create(null), screenBusyAt: 0 };
       if (sig) { leaf.hookByPane['%9'] = sig; leaf.hookAtByPane['%9'] = Date.now() - 60000; }
       const vis = visible !== false;
-      // 보이는 창의 화면은 우리 xterm 이, 안 보이는 창은 관찰기(working)가 본다
-      if (working === true && vis) leaf.screenBusyAt = Date.now();
+      // 보이는 창의 화면은 우리 xterm 이, 안 보이는 창은 관찰기(working)가 본다.
+      // screenAge 는 "그 상태줄을 몇 밀리초 전에 봤나" — 훅보다 전인지 후인지를 가른다.
+      if (working === true && vis) leaf.screenBusyAt = Date.now() - (screenAge || 0);
       // 표의 undefined 는 JSON 을 거치며 null 이 된다 — "모른다" 는 뜻이므로 되돌린다
       const got = classifyPane(leaf, { id: '%9', cmd, argv, chain, idle: !!idle, visible: vis,
         working: vis || working == null ? undefined : working });
@@ -173,7 +177,64 @@ app.whenReady().then(async () => {
     out.codexQuiet   = codex({});                                   // 켜져만 있음 → 점
     out.codexWorking = codex({ screenBusyAt: Date.now() });         // 생각 중 → 스피너
     out.codexOldScreen = codex({ screenBusyAt: Date.now() - 60000 });// 오래된 화면 → 점
-    out.codexHidden  = codex({ screenBusyAt: Date.now(), vis:false });// 안 보이는 창 → 화면은 안 씀
+    // 안 보이는 창에는 우리 화면을 근거로 쓰지 않는다 (그 화면은 다른 창의 것이다)
+    out.codexHidden = (() => { const x = mk();
+      x.screenBusyAt = Date.now(); x.screenBusyPane = '%vis';
+      return classifyPane(x, pane({ id:'%c', cmd:'codex', argv:'codex', chain:['codex'], visible:false })); })();
+    /*
+     * 다만 탭의 스피너는 "이 판 어딘가에서 돌고 있나" 이다. 관찰기가 잠깐 끊겨
+     * 창 목록을 못 받아도, 화면에 작업 상태줄이 떠 있으면 켜져 있어야 한다.
+     */
+    out.probeGoneBusy = (() => { const x = mk();
+      x.probe = null; x.screenBusyAt = Date.now(); evaluatePanes(x); return x.busy; })();
+    out.probeGoneOld = (() => { const x = mk();
+      x.probe = null; x.screenBusyAt = Date.now() - 60000; evaluatePanes(x); return x.busy; })();
+
+    /*
+     * 사용자가 겪은 버그: 한 판의 claude 안에서 다른 대화(백그라운드 작업)를 보고
+     * 있으면 그 판의 훅은 예전 'idle' 에 멈춰 있다. 화면은 계속 돌고 있는데
+     * 관찰기 틱마다 점 ↔ 스피너가 번갈아 뜬다. 여러 번 돌려도 흔들리지 않아야 한다.
+     */
+    out.flicker = (() => { const x = mk();
+      x.probe = { mode:'tmux', panes: [pane({ id:'%a', cmd:'claude', argv:'claude', chain:['claude'] })] };
+      x.hookByPane['%a'] = 'idle'; x.hookAtByPane['%a'] = Date.now() - 60000;
+      const seen = [];
+      for (let i = 0; i < 8; i++) {
+        x.screenBusyAt = Date.now(); // 화면은 계속 "작업 중"
+        x.screenBusyPane = '%a';
+        evaluatePanes(x);
+        seen.push(x.busy);
+      }
+      return seen.every((v) => v === true);
+    })();
+    // 도구를 돌리는 사이 상태줄이 한두 번 사라져도 버틴다 (3초 공백)
+    out.gapHolds = (() => { const x = mk();
+      x.probe = { mode:'tmux', panes: [pane({ id:'%a', cmd:'claude', argv:'claude', chain:['claude'] })] };
+      x.screenBusyAt = Date.now(); x.screenBusyPane = '%a';
+      evaluatePanes(x); const first = x.busy;
+      x.screenBusyAt = Date.now() - 3000; // 3초째 조용
+      evaluatePanes(x);
+      return first === true && x.busy === true;
+    })();
+    // 그래도 오래 조용하면 내린다 (8초)
+    out.gapEnds = (() => { const x = mk();
+      x.probe = { mode:'tmux', panes: [pane({ id:'%a', cmd:'claude', argv:'claude', chain:['claude'] })] };
+      x.screenBusyAt = Date.now(); x.screenBusyPane = '%a';
+      evaluatePanes(x);
+      x.screenBusyAt = Date.now() - 8000;
+      evaluatePanes(x);
+      return x.busy;
+    })();
+    // tmux 창을 바꾸면 앞 창에서 보던 화면 흔적이 새 창으로 새지 않는다
+    out.noLeak = (() => { const x = mk();
+      x.screenBusyAt = Date.now(); x.screenBusyPane = '%a'; // %a 를 보던 중이었다
+      x.probe = { mode:'tmux', panes: [
+        pane({ id:'%a', cmd:'claude', argv:'claude', chain:['claude'], visible:false }),
+        pane({ id:'%b', cmd:'claude', argv:'claude', chain:['claude'], visible:true })
+      ] };
+      evaluatePanes(x);
+      return { 판: x.busy, 새창: classifyPane(x, { id:'%b', cmd:'claude', argv:'claude', chain:['claude'], visible:true }) };
+    })();
     let cx = mk(); cx.hookByPane['%c'] = 'alert';
     cx.probe = { mode:'tmux', panes: [pane({ id:'%c', cmd:'codex', argv:'codex', chain:['codex'] })] };
     evaluatePanes(cx); out.codexAlert = cx.alert;
@@ -289,7 +350,13 @@ app.whenReady().then(async () => {
     ['★ codex 켜져만 있으면 점', ev.codexQuiet === false],
     ['★ codex 생각 중이면 스피너 (화면으로 판단)', ev.codexWorking === true],
     ['★ 오래된 화면 흔적으로는 안 켜진다', ev.codexOldScreen === false],
-    ['★ 안 보이는 창에는 화면 판단을 쓰지 않는다', ev.codexHidden === false],
+    ['★ 안 보이는 창에는 화면 판단을 쓰지 않는다', ev.codexHidden === 'idle'],
+    ['★ 관찰기가 끊겨도 화면에 상태줄이 보이면 스피너', ev.probeGoneBusy === true],
+    ['그 화면 흔적도 오래되면 꺼진다', ev.probeGoneOld === false],
+    ['★ 낡은 idle 훅 + 도는 화면 — 여러 번 봐도 스피너 (깜빡임 없음)', ev.flicker === true],
+    ['★ 상태줄이 잠깐(3초) 사라져도 버틴다', ev.gapHolds === true],
+    ['오래(8초) 조용하면 내린다', ev.gapEnds === false],
+    ['★ 창을 바꾸면 앞 창의 화면 흔적이 안 샌다', ev.noLeak.판 === false && ev.noLeak.새창 === 'idle'],
     ['★ codex 승인 대기 → 느낌표', ev.codexAlert === true]
   ];
   for (const [name, pass] of evChecks) {

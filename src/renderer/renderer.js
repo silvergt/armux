@@ -649,6 +649,8 @@ function createLeaf(tab, connect, options) {
     probe: null,
     probeAt: 0, // 관찰기 소식을 마지막으로 받은 시각
     screenBusyAt: 0, // 화면에서 에이전트 작업 상태줄을 마지막으로 본 시각
+    screenBusyPane: '', // 그 화면이 어느 창의 것이었나 (창을 바꿔도 흔적이 새지 않게)
+    reEvalAt: 0, // 화면 변화로 상태를 다시 계산한 마지막 시각 (너무 자주 돌지 않게)
     hookByPane: Object.create(null),
     hookAtByPane: Object.create(null), // 창별로 훅 신호를 마지막에 받은 시각
     paneWas: Object.create(null),
@@ -948,7 +950,8 @@ function createLeaf(tab, connect, options) {
    * 달라질 때만 크기를 바꾸므로 여러 번 불러도 손해가 없다.
    */
   requestAnimationFrame(() => fitLeaf(leaf));
-  setTimeout(() => fitLeaf(leaf), 300);
+  // 느린 기계에서는 배치가 자리 잡는 데 더 걸린다 — 몇 박자 뒤에 한 번씩 더 본다
+  for (const ms of [300, 900, 2000]) setTimeout(() => fitLeaf(leaf), ms);
 
   // 키 입력 → SSH 로 전달. 사용자가 직접 입력했다면 알림은 확인한 것으로 본다.
   term.onData((data) => {
@@ -1961,6 +1964,12 @@ const CMD_TUI = new Set([
  * 깜빡이지 않게 하려는 것이고, 시간이 지나면 저절로 풀리므로 갇히지 않는다.
  */
 const SCREEN_BUSY_MS = 2500;
+/*
+ * 이미 "작업 중" 이던 창을 내리기까지 화면이 조용해야 하는 시간.
+ * 켜는 데는 한 프레임이면 되지만 끄는 데는 뜸을 들인다 — 도구를 돌리는 사이에
+ * 상태줄이 한두 번 사라지는 것으로 표시가 깜빡이지 않게.
+ */
+const SCREEN_HOLD_MS = 5000;
 
 // 인자가 없으면 REPL(입력 대기)로 보는 것들. 인자가 있으면 스크립트 실행이다.
 const CMD_REPL = new Set(['python', 'python2', 'python3', 'node', 'ruby', 'perl', 'php', 'lua', 'R', 'ghci', 'julia']);
@@ -2090,20 +2099,7 @@ function classifyPane(leaf, pane) {
      *   - 안 보이는 tmux 창: 관찰기가 capture-pane 으로 읽어 온 것(2초마다)
      * 훅은 화면이 채 그려지기 전 몇 초를 메우는 빠른 길로만 쓴다.
      */
-    /*
-     * 훅이 주인이다. busy 는 idle(Stop·StopFailure·SessionEnd) 훅, 사용자의 ESC,
-     * 셸 프롬프트 복귀(Z) 로만 꺼진다. 화면이 조용하다고 끄지는 않는다 — 프로세스가
-     * 잠깐 멎거나 문구가 바뀌어도 "끝났다" 고 거짓 알림을 내지 않기 위해서다.
-     * 화면(작업 상태줄)은 켜는 쪽으로만 쓴다: 훅이 모르는 도구(Codex 는 시작 훅이
-     * 없다)를 위해서다.
-     */
-    if (sig === 'busy') return 'busy';
-    if (sig === 'alert') return 'alert';
-    if (sig === 'idle') return 'idle';
-    const now = Date.now();
-    if (pane.visible !== false && leaf.screenBusyAt && now - leaf.screenBusyAt < SCREEN_BUSY_MS) return 'busy';
-    if (pane.working === true) return 'busy'; // 안 보이는 창은 관찰기가 읽어 온 상태줄
-    return 'idle'; // 신호도 없고 화면도 조용하면 그냥 켜져만 있는 것이다
+    return agentState(leaf, pane, sig);
   }
 
   if (!cmd && !effective) return 'idle';
@@ -2127,6 +2123,46 @@ function classifyPane(leaf, pane) {
     return 'idle';
   }
   return 'busy';
+}
+
+/*
+ * 에이전트 창(claude·codex…)의 상태를 정한다.
+ *
+ * 근거는 셋이고, 저마다 "언제 본 것인지" 가 있다. 늦게 본 것이 이긴다.
+ *
+ *   훅     — Claude 가 보내는 신호(busy·idle·alert). 가장 빠르지만 영원하지 않다.
+ *            한 판의 claude 안에서 다른 대화(백그라운드 작업 등)를 열어 보고 있으면,
+ *            화면에서는 일이 돌아가는데 그 판의 훅은 예전 'idle' 에 멈춰 있다.
+ *            그 낡은 신호를 절대적으로 믿어서 스피너가 점으로 떨어지곤 했다.
+ *   화면   — 우리 xterm 에 떠 있는 작업 상태줄. 지금 보고 있는 창일 때만 근거가 된다
+ *            (다른 창을 보던 흔적이 새지 않도록).
+ *   관찰기 — 안 보이는 tmux 창을 capture-pane 으로 읽어 온 결과.
+ *
+ * 켜는 것은 한 프레임이면 되지만, 끄는 것은 천천히 한다(SCREEN_HOLD_MS). 도구를
+ * 돌리는 사이에 상태줄이 잠깐 사라져도 "끝났다" 로 뒤집히면 표시가 깜빡이고,
+ * 거짓 완료 알림까지 뜨기 때문이다.
+ */
+function agentState(leaf, pane, sig) {
+  const now = Date.now();
+  const hookAt = leaf.hookAtByPane[pane.id] || 0;
+  // 우리 화면은 "지금 보고 있는 창" 의 것일 때만 근거다
+  const mine =
+    pane.visible !== false &&
+    (!leaf.screenBusyPane || leaf.screenBusyPane === pane.id || leaf.screenBusyPane === DIRECT_PANE);
+  const screenAt = Math.max(
+    mine ? leaf.screenBusyAt || 0 : 0,
+    pane.working === true ? leaf.probeAt || now : 0
+  );
+  // 이미 돌고 있던 창은 더 오래 기다려 준다 (깜빡임 방지)
+  const was = leaf.paneWas ? leaf.paneWas[pane.id] : '';
+  const hold = was === 'busy' ? SCREEN_HOLD_MS : SCREEN_BUSY_MS;
+  const screenBusy = Boolean(screenAt) && now - screenAt < hold;
+
+  if (sig === 'alert') return 'alert';
+  if (sig === 'busy') return 'busy'; // 훅이 "시작" 이라 했으면 그대로 (끄는 것은 훅·ESC·프롬프트)
+  // 훅이 "끝났다" 고 한 뒤에 화면에서 상태줄을 봤으면, 지금은 다시(혹은 여전히) 작업 중이다
+  if (screenBusy && screenAt >= hookAt) return 'busy';
+  return 'idle';
 }
 
 /**
@@ -2198,6 +2234,21 @@ function evaluatePanes(leaf) {
     }
   }
 
+  /*
+   * 창 하나하나는 몰라도 "화면에 작업 상태줄이 떠 있다" 는 그 자체로 증거다.
+   *
+   * 관찰기가 잠깐 끊기면(채널 재연결·서버 지연) 창 목록이 비어 돌고 있는 줄을
+   * 아무도 말해 주지 않는다. 그때 스피너를 꺼 버리면 일하는 중에 점으로 떨어진다.
+   * 눈에 보이는 것까지 버릴 이유는 없다 — 시간이 지나면 저절로 풀린다.
+   */
+  if (!busy && leaf.screenBusyAt) {
+    // 그 화면이 어느 창의 것인지 알고, 그 창이 목록에 있으면 위에서 이미 따졌다.
+    // 여기서 쓰는 것은 "누구 것인지 모르는" 증거뿐이다 (관찰기가 끊긴 경우).
+    const known = panes.some((p) => p.id === leaf.screenBusyPane);
+    const hold = leaf.busy ? SCREEN_HOLD_MS : SCREEN_BUSY_MS;
+    if (!known && Date.now() - leaf.screenBusyAt < hold) busy = true;
+  }
+
   if (leaf.busy !== busy) {
     leaf.busy = busy;
     scheduleRender();
@@ -2230,10 +2281,12 @@ function dropStaleProbes() {
         leaf.probe = null;
         // 되살아났을 때 "방금 끝난 것" 으로 오해해 느낌표를 띄우지 않도록 함께 비운다
         leaf.paneWas = Object.create(null);
-        if (leaf.busy) {
-          leaf.busy = false;
-          scheduleRender();
-        }
+        /*
+         * 여기서 스피너를 직접 끄지 않는다. 끄고 켜는 판단은 evaluatePanes 한 곳에서만
+         * 한다 — 예전에는 여기서 바로 꺼 버려서, 화면에는 버젓이 작업 상태줄이 떠
+         * 있는데도 점으로 떨어졌다가 다음 틱에 다시 켜지곤 했다.
+         */
+        evaluatePanes(leaf);
       }
     }
   }
@@ -2278,6 +2331,9 @@ function resetPaneState(leaf) {
   leaf.hookByPane = Object.create(null);
   leaf.hookAtByPane = Object.create(null);
   leaf.paneWas = Object.create(null);
+  // 화면에서 본 흔적도 함께 버린다 (다시 붙은 뒤 옛 화면으로 스피너가 켜지지 않게)
+  leaf.screenBusyAt = 0;
+  leaf.screenBusyPane = '';
   if (leaf.busy) {
     leaf.busy = false;
     scheduleRender();
@@ -2556,7 +2612,23 @@ function evaluateActivity() {
          * 지나면 저절로 풀려서 갇히지도 않는다.
          */
         const seen = live && bottomNonEmptyLines(leaf, 15).some(isAgentWorkingLine);
-        if (seen) leaf.screenBusyAt = now;
+        if (seen) {
+          leaf.screenBusyAt = now;
+          // 이 화면은 "지금 보이는 창" 의 것이다. 창을 바꾸면 그 흔적을 물려주지 않는다.
+          leaf.screenBusyPane = visiblePaneId(leaf);
+        }
+        /*
+         * 화면이 관찰기보다 먼저 아는 경우가 있다. 판 표시는 관찰기 틱(2초)마다
+         * 다시 계산하지만, "상태줄이 떴다/사라졌다" 는 지금 알 수 있으므로 그때는
+         * 곧바로 다시 본다. (서버를 두드리지 않는 계산이라 값이 싸다)
+         */
+        if (live && seen !== Boolean(leaf.busy) && now - (leaf.reEvalAt || 0) > 500) {
+          const quiet = !leaf.screenBusyAt || now - leaf.screenBusyAt >= SCREEN_HOLD_MS;
+          if (seen || quiet) {
+            leaf.reEvalAt = now;
+            evaluatePanes(leaf);
+          }
+        }
         /*
          * 상태줄 문구와 무관한 안전망: 화면 본문(밑 3줄 제외)의 지문을 1초마다 남기고,
          * 최근 3번 중 2번 이상 바뀌었으면 "변하는 중" 으로 본다. 작업 중이면 초
@@ -6361,31 +6433,51 @@ function fitLeaf(leaf) {
     if (maxRows >= 1 && maxRows < rows) rows = maxRows;
   }
 
-  if (cols !== leaf.term.cols || rows !== leaf.term.rows) {
-    leaf.term.resize(cols, rows);
-
-    /*
-     * 그려 보고도 넘치면(글꼴 교체 직후 등) 한 줄만 더 줄인다.
-     * 반드시 "다음 그리기" 뒤에 재야 한다 — resize 직후에는 화면에 아직 예전 줄
-     * 수가 그려져 있어, 그대로 재면 늘 넘친 것으로 보여 애먼 줄을 깎는다
-     * (분할한 판이 한 줄 모자라게 잡히던 원인).
-     */
-    requestAnimationFrame(() => {
-      const screen = leaf.el && leaf.el.querySelector('.xterm-screen');
-      if (!host || !screen || !leaf.term || leaf.term.rows <= 1 || !leaf.el.isConnected) return;
-      const cs2 = getComputedStyle(host);
-      const avail2 = host.clientHeight - parseFloat(cs2.paddingTop) - parseFloat(cs2.paddingBottom);
-      if (screen.getBoundingClientRect().height > avail2 + 0.5) {
-        leaf.term.resize(leaf.term.cols, leaf.term.rows - 1);
-        if (leaf.sessionId && leaf.status === 'ready') api.ssh.resize(leaf.sessionId, leaf.term.cols, leaf.term.rows);
-      }
-    });
-  }
+  if (cols !== leaf.term.cols || rows !== leaf.term.rows) leaf.term.resize(cols, rows);
 
   if (leaf.sessionId && leaf.status === 'ready') {
     api.ssh.resize(leaf.sessionId, leaf.term.cols, leaf.term.rows);
   }
+
+  verifyFitSoon(leaf);
 }
+
+/*
+ * 그려 본 결과로 한 줄을 바로잡는다.
+ *
+ *   넘치면        → 한 줄 줄인다 (마지막 줄이 상태바에 잘리지 않게)
+ *   한 줄이 남으면 → 한 줄 늘린다
+ *
+ * 반드시 "다음 그리기" 뒤에 재야 한다 — resize 직후에는 화면에 아직 예전 줄 수가
+ * 그려져 있어, 그대로 재면 늘 넘친 것으로 보여 애먼 줄을 깎는다.
+ * 늘리는 쪽이 없으면, 배치가 정돈되기 전에 잰 값으로 한 줄 모자라게 잡힌 판이
+ * 그대로 굳어 버린다 (분할한 셋째 판이 가끔 한 줄 작던 까닭).
+ */
+function verifyFitSoon(leaf) {
+  if (leaf._fitCheck) return; // 이미 한 번 예약돼 있다
+  leaf._fitCheck = requestAnimationFrame(() => {
+    leaf._fitCheck = 0;
+    if (!leaf.el || !leaf.el.isConnected || leaf.mode !== 'terminal' || !leaf.term) return;
+    const host = leaf.el.querySelector('.pane-term');
+    const screen = leaf.el.querySelector('.xterm-screen');
+    if (!host || !screen || leaf.term.rows <= 1) return;
+    const cs = getComputedStyle(host);
+    const avail = host.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+    const drawn = screen.getBoundingClientRect().height;
+    const cell = leaf.term._core && leaf.term._core._renderService
+      ? leaf.term._core._renderService.dimensions.css.cell.height
+      : 0;
+    let rows = 0;
+    if (drawn > avail + 0.5) rows = leaf.term.rows - 1;
+    else if (cell > 0 && avail - drawn >= cell - 0.5) rows = leaf.term.rows + 1;
+    if (!rows || rows < 1) return;
+    leaf.term.resize(leaf.term.cols, rows);
+    if (leaf.sessionId && leaf.status === 'ready') {
+      api.ssh.resize(leaf.sessionId, leaf.term.cols, leaf.term.rows);
+    }
+  });
+}
+
 
 /** 탭 안의 모든 페인 크기를 다시 맞춘다 */
 function fitTab(tab) {
