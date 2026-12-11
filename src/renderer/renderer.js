@@ -3380,9 +3380,19 @@ const AGENT_SCREEN_RE =
   /⏵⏵|\? for shortcuts|esc to interrupt|bypass permissions|accept edits on|plan mode on|auto mode on|for agents/i;
 function paneShowsAgent(leaf) {
   if (!leaf || !leaf.term || leaf.mode !== 'terminal') return false;
-  if (agentWorkingLine(leaf)) return true;
+  /*
+   * tmux 가 화면을 덮고 있으면(Ctrl+B s 로 창 고르기, 복사 모드 …) 지금 보이는 것은
+   * Claude 가 아니다. 창 고르기 화면에는 고른 창의 "미리보기" 가 같이 나오기 때문에,
+   * 화면 글자만 보면 Claude 가 아직 떠 있는 것처럼 보인다 — tmux 에게 직접 묻는다.
+   */
+  const panes = (leaf.probe && leaf.probe.panes) || [];
+  const vis = panes.find((p) => p.visible);
+  if (vis && vis.inMode) return false;
   try {
-    return AGENT_SCREEN_RE.test(readScreenTail(leaf));
+    // 모드 줄(⏵⏵ …)은 화면 맨 아래에 있다. 위쪽에 섞여 든 글자는 치지 않는다.
+    if (AGENT_SCREEN_RE.test(bottomNonEmptyLines(leaf, 4).join('\n'))) return true;
+    if (agentWorkingLine(leaf)) return true;
+    return Boolean(agentInputBox(leaf)); // 입력칸이 떠 있으면 Claude 다
   } catch (e) {
     return false;
   }

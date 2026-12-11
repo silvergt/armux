@@ -79,7 +79,7 @@ app.whenReady().then(async () => {
    * 채팅을 닫는데, 여기서는 화면을 수시로 지우므로 그 판단만 켜 둔다.
    * (그 동작 자체는 아래 "터미널이 Claude 를 벗어나면 채팅도 닫힌다" 에서 따로 본다)
    */
-  await js('paneShowsAgent = () => true; true');
+  await js('window.__realShowsAgent = paneShowsAgent; paneShowsAgent = () => true; true');
   await js('toggleClaudeChat(activeLeaf()); true');
   await sleep(2200);
 
@@ -598,6 +598,32 @@ app.whenReady().then(async () => {
   await sleep(300);
   const box3 = await js(`JSON.stringify(agentInputBox(activeLeaf()))`);
   ok('옛 모양(│ > 글 │) 상자도 읽는다', JSON.parse(box3 || 'null') && JSON.parse(box3).text === '옛 모양 상자', box3);
+
+  /*
+   * "지금 화면이 Claude 인가" — 채팅을 닫을지 정하는 판단.
+   * tmux 가 화면을 덮으면(Ctrl+B s 로 창 고르기) 미리보기에 Claude 글자가 섞여 보이므로,
+   * 화면 글자만으로는 알 수 없다. tmux 가 알려 주는 "보기 모드" 를 함께 본다.
+   */
+  await js(drawLines([RULE, '\u276f ', RULE, '  \u23f5\u23f5 auto mode on · \u2190 for agents']));
+  await sleep(300);
+  const shows = JSON.parse(await js(`(() => { const l = activeLeaf();
+    const keep = l.probe;
+    l.probe = { panes: [{ id: '%1', visible: true, cmd: 'claude', inMode: false }] };
+    const 보통 = window.__realShowsAgent(l);
+    l.probe = { panes: [{ id: '%1', visible: true, cmd: 'claude', inMode: true }] };
+    const 덮임 = window.__realShowsAgent(l);
+    l.probe = keep;
+    return JSON.stringify({ 보통, 덮임 }) })()`) || '{}');
+  ok('Claude 화면이면 화면으로 본다', shows.보통 === true, JSON.stringify(shows));
+  ok('tmux 가 화면을 덮으면(창 고르기) Claude 화면이 아니다', shows.덮임 === false, JSON.stringify(shows));
+
+  await js(drawLines(['$ ls -la', 'total 0', 'drwxr-xr-x  2 root root']));
+  await sleep(300);
+  const shellShows = await js(`(() => { const l = activeLeaf();
+    const keep = l.probe;
+    l.probe = { panes: [{ id: '%1', visible: true, cmd: 'bash', inMode: false }] };
+    const v = window.__realShowsAgent(l); l.probe = keep; return v })()`);
+  ok('셸 화면은 Claude 화면이 아니다', shellShows === false, String(shellShows));
 
   // Claude 가 띄워 둔 추천 문구는 흐린 글씨(\x1b[2m)다 — 사람이 친 글과 구별한다
   await js(`(() => { const l = activeLeaf(); const CR = String.fromCharCode(13, 10); const E = String.fromCharCode(27);

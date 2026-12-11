@@ -81,6 +81,14 @@ c.on('ready', () => {
       await sleep(4500);
       ok('★ 녹화기 안에서 tmux 를 찾는다', mode() === 'tmux', mode());
       ok('   창 두 개가 모두 보인다', panes().length === 2, String(panes().length));
+      // Ctrl+B s (창 고르기) 처럼 tmux 가 화면을 덮으면 그 사실을 알려 줘야 한다
+      tq('choose-tree', '-s', '-t', `${SESS}:0`);
+      await sleep(3000);
+      ok('★ tmux 가 화면을 덮으면(창 고르기) 알려 준다',
+        panes().some((l) => / 0 1 \S+ 1 /.test(l)), panes().join(' | '));
+      tq('send-keys', '-t', `${SESS}:0`, 'q');
+      await sleep(3000);
+      ok('   빠져나오면 다시 보통 화면', panes().some((l) => / 0 1 \S+ 0 /.test(l)), panes().join(' | '));
       tq('send-keys', '-t', `${SESS}:1`, 'sleep 30', 'Enter');
       await sleep(4500);
       ok('★ 안 보이는 창의 sleep 을 본다', panes().some((l) => / 1 0 .*sleep$/.test(l)), panes().join(' | '));

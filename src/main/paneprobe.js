@@ -259,8 +259,11 @@ while [ "$n" -lt ${LOOP_ITERS} ]; do
     echo "M tmux $SESS"
     # 창 목록과 "tty pid" 짝을 한 번의 조회로 같이 얻는다
     PANES=$(tmux $TARGS list-panes -s -t "$SESS" \
-      -F '#{pane_id} #{window_index} #{window_active} #{pane_tty} #{pane_pid} #{pane_current_command}' 2>/dev/null)
-    echo "$PANES" | awk 'NF >= 6 { c = $6; for (i = 7; i <= NF; i++) c = c " " $i; print "P", $1, $2, $3, $4, c }'
+      -F '#{pane_id} #{window_index} #{window_active} #{pane_tty} #{pane_pid} #{pane_in_mode} #{pane_current_command}' 2>/dev/null)
+    # P <창> <창번호> <보임> <tty> <보기모드인가> <명령…>
+    #   보기모드(pane_in_mode) = 복사 모드·창 고르기(Ctrl+B s) 처럼 tmux 가 화면을
+    #   덮고 있는 상태. 그때 화면에 떠 있는 것은 그 프로그램이 아니다.
+    echo "$PANES" | awk 'NF >= 7 { c = $7; for (i = 8; i <= NF; i++) c = c " " $i; print "P", $1, $2, $3, $4, $6, c }'
     if [ "$USE_PROC" = 1 ]; then
       echo "$PANES" | awk 'NF >= 5 { print $4, $5 }' | args_via_proc
     else
@@ -270,7 +273,7 @@ while [ "$n" -lt ${LOOP_ITERS} ]; do
     # 훅은 "바뀌는 순간" 만 알려 주는데 Stop 훅은 사용자가 ESC 로 끊으면 오지 않는다.
     # 그래서 훅에만 기대면 스피너가 영영 남는다. 화면은 지금 상태 그 자체라 놓칠 게 없고,
     # 안 보이는 창까지 볼 수 있다. 창 하나에 3ms 쯤 든다.
-    for PID_ in $(echo "$PANES" | awk '$6 ~ /^(claude|codex)$/ { print $1 }'); do
+    for PID_ in $(echo "$PANES" | awk '$7 ~ /^(claude|codex)$/ { print $1 }'); do
       # 상태줄: "✶ Working… (2s · …)" / "✻ …(esc to interrupt)" / Codex "• Working (3s • esc…)"
       SCR=$(tmux $TARGS capture-pane -p -t "$PID_" 2>/dev/null)
       # 경과 시간은 "(2s" → "(3m 22s" → "(1h 2m 3s" 로 길어진다. 초만 보면 1분 뒤에 놓친다.
@@ -288,11 +291,11 @@ while [ "$n" -lt ${LOOP_ITERS} ]; do
         G=$(awk '{ n = index($0, ") "); split(substr($0, n + 2), a, " "); print a[6] }' \
           "/proc/$SHPID/stat" 2>/dev/null)
         C=$(cat "/proc/$G/comm" 2>/dev/null)
-        echo "P #direct - 1 /dev/$TTY $C"
+        echo "P #direct - 1 /dev/$TTY 0 $C"
         echo "/dev/$TTY $SHPID" | args_via_proc
       else
         C=$(ps -t "$TTY" -o stat=,comm= 2>/dev/null | awk '$1 ~ /\\+/ { print $2 }' | tail -1)
-        echo "P #direct - 1 /dev/$TTY $C"
+        echo "P #direct - 1 /dev/$TTY 0 $C"
         echo "/dev/$TTY" | args_via_ps
       fi
     fi
@@ -317,16 +320,17 @@ function parseBlock(lines) {
       out.mode = mode === 'tmux' ? 'tmux' : 'direct';
       out.session = name.join(' ');
     } else if (kind === 'P') {
-      // "%3 1 0 /dev/pts/26 python3"
-      //  pane 이름표 / 창번호 / 그 창이 보이는지 / 그 창의 tty / 돌고 있는 명령
+      // "%3 1 0 /dev/pts/26 0 python3"
+      //  pane 이름표 / 창번호 / 보이는지 / tty / 보기모드인가 / 돌고 있는 명령
       const p = rest.split(' ');
-      if (p.length >= 5) {
+      if (p.length >= 6) {
         out.panes.push({
           id: p[0],
           win: p[1],
           visible: p[2] === '1',
           tty: p[3],
-          cmd: p.slice(4).join(' ')
+          inMode: p[4] === '1', // 복사 모드·창 고르기 — 화면을 tmux 가 덮고 있다
+          cmd: p.slice(5).join(' ')
         });
       }
     } else if (kind === 'A') {

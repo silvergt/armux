@@ -1,23 +1,15 @@
-## Armux Terminal v0.12.14
+## Armux Terminal v0.12.15
 
-### 내가 보내지 않은 말이 내 말풍선으로 뜨던 버그
+### tmux 메뉴로 넘어가도 채팅 화면이 그대로 떠 있던 버그
 
-Claude Code 는 백그라운드 작업이 끝났다는 알림 같은 것을 "사용자 메시지" 자리에
-끼워 넣습니다. 그걸 그대로 그려서, 쓴 적도 없는 글이 내 말풍선으로 잔뜩 쌓였습니다.
+`Ctrl+B` `s` 로 창 고르기로 넘어갔는데 채팅 화면에는 여전히 Claude 대화만 보였습니다.
 
-```
-<task-notification>
-<task-id>b2cozh8jp</task-id>
-<status>completed</status>
-<summary>Background command "…" completed (exit code 0)</summary>
-</task-notification>
-```
-
-- 이제 **가운데 작은 소식 줄**로 뜹니다 — `작업 알림 · Background command "…" completed`
-- 대화가 길어져 요약으로 이어 붙은 자리(`This session is being continued…`)도 같은
-  소식 줄이고, **눌러서 본문**을 펼쳐 볼 수 있습니다
-- 훅이 끼워 넣는 다른 알림들도 같은 방식으로 가려냅니다
-- 소식과 진짜 내 글이 한 메시지에 섞여 있으면, 소식만 따로 빼고 내 글은 말풍선으로
+- 원인은 **창 고르기 화면에 딸려 오는 미리보기** 였습니다. 미리보기에 Claude 화면이
+  같이 그려지니, 화면 글자만 보면 "아직 Claude 가 떠 있다" 로 읽혔습니다
+- 이제 **tmux 에게 직접 묻습니다** — 그 창이 보기 모드(창 고르기·복사 모드)인지
+  관찰기가 함께 알려 주고, 그러면 채팅 화면을 닫고 터미널로 돌아옵니다
+- 화면으로 판단할 때도 **맨 아래 몇 줄만** 봅니다 (위쪽 미리보기에 섞인 글자에
+  속지 않게). 입력칸이나 작업 상태줄이 보이면 Claude 로 봅니다
 
 ---
 
