@@ -4096,6 +4096,43 @@ html:not(.ui-light) .ccv-user .ccv-blocks { background: #1b2a3d; }
   overflow-wrap: anywhere;
 }
 
+/* 시스템 소식 — 사람이 보낸 말이 아니다 (작업 알림 · 이어쓰기 안내) */
+.ccv-sys { align-items: center; gap: 4px; }
+.ccv-note {
+  max-width: 100%;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  background: var(--ccv-soft);
+  border-radius: 999px;
+  padding: 3px 12px;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+details.ccv-note { border-radius: 10px; text-align: left; }
+details.ccv-note > summary {
+  cursor: pointer;
+  list-style: none;
+  text-align: center;
+}
+details.ccv-note > summary::-webkit-details-marker { display: none; }
+details.ccv-note > summary::before { content: '▸ '; opacity: 0.7; }
+details.ccv-note[open] > summary::before { content: '▾ '; }
+details.ccv-note > pre {
+  margin: 6px 0 2px;
+  padding: 8px 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
 /* ------------------------- 도구 호출 묶음(접기) ------------------------- */
 /* 이어지는 도구 호출은 한 덩이로 접어 둔다 — 머리줄을 누르면 펼쳐진다 */
 .ccv-tools-head {

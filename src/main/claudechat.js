@@ -93,18 +93,52 @@ function compact(line) {
   const tidy = (raw) => {
     let t = String(raw == null ? '' : raw);
     t = t.replace(/<system-reminder>[\\s\\S]*?<\\/system-reminder>/g, '');
+    /*
+     * 사람이 보낸 글이 아니라 Claude Code 가 끼워 넣는 소식들.
+     *   <task-notification>…</task-notification>  백그라운드 작업이 끝났다는 알림
+     *   <…-hook> · <…-notification>               훅이 끼워 넣은 알림
+     * 그냥 두면 "내가 보낸 말" 인 양 말풍선으로 떠서, 사용자가 쓴 적 없는 글이
+     * 대화에 잔뜩 쌓였다. 작은 소식 줄로 따로 뺀다.
+     */
+    const notes = [];
+    t = t.replace(/<task-notification>([\\s\\S]*?)<\\/task-notification>/g, (m, body) => {
+      const sum = /<summary>([\\s\\S]*?)<\\/summary>/.exec(body);
+      const st = /<status>([\\s\\S]*?)<\\/status>/.exec(body);
+      const head = sum ? sum[1].trim() : (body.trim().split('\\n')[0] || '').trim();
+      // 상태는 요약에 이미 들어 있는 경우가 많다 (completed … (exit code 0))
+      const state = st ? st[1].trim() : '';
+      const tail = state && head.toLowerCase().indexOf(state.toLowerCase()) < 0 ? ' (' + state + ')' : '';
+      notes.push({ text: ('작업 알림' + (head ? ' · ' + head : '') + tail).trim() });
+      return '';
+    });
+    t = t.replace(/<([a-z][a-z-]*(?:notification|hook))>([\\s\\S]*?)<\\/\\1>/g, (m, tag, body) => {
+      notes.push({ text: tag.replace(/-/g, ' '), body: body.trim() });
+      return '';
+    });
+    // 대화가 길어져 요약으로 이어 붙은 자리 — 이것도 사람이 쓴 글이 아니다
+    if (/^This session is being continued from a previous conversation/.test(t.trim())) {
+      return { notes: [{ text: '이전 대화에서 이어집니다 (요약)', body: t.trim() }] };
+    }
     const cmdName = /<command-name>([^<]*)<\\/command-name>/.exec(t);
     const cmdOut = /<local-command-stdout>([\\s\\S]*?)<\\/local-command-stdout>/.exec(t);
     if (cmdName || cmdOut) {
       const name = cmdName ? cmdName[1].trim() : '';
       const out = cmdOut ? cmdOut[1].trim() : '';
-      return { cmd: name, out };
+      return { cmd: name, out, notes };
     }
-    return { text: t.trim() };
+    return { text: t.trim(), notes };
+  };
+
+  /** tidy 가 뽑아낸 소식 줄들을 블록으로 */
+  const pushNotes = (r) => {
+    for (const n of (r && r.notes) || []) {
+      blocks.push({ t: 'note', text: cut(n.text), body: n.body ? cut(n.body) : '' });
+    }
   };
 
   if (typeof content === 'string') {
     const r = tidy(content);
+    pushNotes(r);
     if (r.cmd || r.out) {
       if (r.cmd) blocks.push({ t: 'cmd', text: r.cmd });
       if (r.out) blocks.push({ t: 'result', text: cut(r.out) });
@@ -113,6 +147,7 @@ function compact(line) {
     for (const b of content) {
       if (b.type === 'text') {
         const r = tidy(b.text);
+        pushNotes(r);
         if (r.cmd) blocks.push({ t: 'cmd', text: r.cmd });
         if (r.out) blocks.push({ t: 'result', text: cut(r.out) });
         if (r.text) blocks.push({ t: 'text', text: cut(r.text) });

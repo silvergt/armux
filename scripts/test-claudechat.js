@@ -468,6 +468,48 @@ app.whenReady().then(async () => {
     b.click(); return b.textContent })()`);
   ok('답마다 "복사" 단추가 있다', copied === '복사됨', String(copied));
 
+  /* ------------------ 내가 보내지 않은 말은 내 말이 아니다 ------------------ */
+  /*
+   * Claude Code 는 백그라운드 작업 알림 같은 것을 "사용자 메시지" 자리에 끼워 넣는다.
+   * 그대로 그리면 사용자가 쓴 적 없는 글이 내 말풍선으로 잔뜩 쌓인다.
+   */
+  {
+    const SYS = path.join(path.dirname(FIXTURE), 'sys.jsonl');
+    const NOTE = '<task-notification>\n<task-id>b2cozh8jp</task-id>\n<status>completed</status>\n' +
+      '<summary>Background command "Wait for data node" completed (exit code 0)</summary>\n</task-notification>';
+    fs.writeFileSync(SYS, [
+      JSON.stringify({ type: 'user', uuid: 's1', timestamp: new Date().toISOString(),
+        message: { role: 'user', content: '내가 진짜 쓴 말' } }),
+      JSON.stringify({ type: 'user', uuid: 's2', timestamp: new Date().toISOString(),
+        message: { role: 'user', content: NOTE } }),
+      JSON.stringify({ type: 'user', uuid: 's3', timestamp: new Date().toISOString(),
+        message: { role: 'user', content: 'This session is being continued from a previous conversation...\n긴 요약 본문' } }),
+      JSON.stringify({ type: 'assistant', uuid: 's4', timestamp: new Date().toISOString(),
+        message: { role: 'assistant', content: [{ type: 'text', text: '알겠습니다' }] } })
+    ].join('\n') + '\n');
+    await js(`(() => { const l = activeLeaf();
+      l.transcriptByPane = { '%s': ${JSON.stringify(SYS)} };
+      l.probe = { panes: [{ id: '%s', visible: true, cmd: 'claude' }] };
+      l.chat.refresh(); return true })()`);
+    await sleep(4000);
+    const sys = await js(`(() => { const r = activeLeaf().chat.el;
+      const bubbles = [...r.querySelectorAll('.ccv-user .ccv-blocks')].map((e) => e.textContent.trim());
+      const notes = [...r.querySelectorAll('.ccv-note')].map((e) => e.textContent.trim().slice(0, 40));
+      return { 내말풍선: bubbles, 소식: notes,
+        알림이말풍선에: bubbles.some((t) => t.includes('task-notification') || t.includes('b2cozh8jp')),
+        꺾쇠: r.textContent.includes('<task-notification>') } })()`);
+    ok('작업 알림은 내 말풍선이 아니다',
+      sys.알림이말풍선에 === false && sys.내말풍선.length === 1 && sys.내말풍선[0] === '내가 진짜 쓴 말',
+      JSON.stringify(sys));
+    ok('대신 작은 소식 줄로 보인다',
+      sys.소식.length === 2 && sys.소식.some((t) => t.includes('작업 알림')), JSON.stringify(sys.소식));
+    ok('꺾쇠 태그가 그대로 보이지 않는다 (소식)', sys.꺾쇠 === false);
+    // 이어쓰기 안내는 눌러서 본문을 펼쳐 볼 수 있다
+    const sum = await js(`(() => { const d = [...activeLeaf().chat.el.querySelectorAll('details.ccv-note')].pop();
+      if (!d) return null; d.open = true; return d.querySelector('pre').textContent.includes('긴 요약 본문') })()`);
+    ok('이어쓰기 안내는 눌러서 본문을 볼 수 있다', sum === true, String(sum));
+  }
+
   /* --------------- 도구 호출 묶음 · 위로 올려 더 불러오기 ----------------- */
   /*
    * 이어지는 도구 호출은 한 덩이로 접고, 위로 올려 더 불러온 글도 글칸 안에 들어와야 한다.

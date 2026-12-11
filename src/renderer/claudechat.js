@@ -251,6 +251,23 @@ window.ClaudeChat = (function () {
         else d.textContent = b.text;
         return d;
       }
+      if (b.t === 'note') {
+        // 사람이 보낸 글이 아니라 Claude Code 가 끼워 넣은 소식 (작업 알림 등)
+        if (b.body) {
+          const d = document.createElement('details');
+          d.className = 'ccv-note';
+          const sm = document.createElement('summary');
+          sm.textContent = b.text;
+          const pre = document.createElement('pre');
+          pre.textContent = b.body;
+          d.append(sm, pre);
+          return d;
+        }
+        const d = document.createElement('div');
+        d.className = 'ccv-note';
+        d.textContent = b.text;
+        return d;
+      }
       if (b.t === 'cmd') {
         const d = document.createElement('div');
         d.className = 'ccv-cmd';
@@ -408,16 +425,32 @@ window.ClaudeChat = (function () {
       if (it.uuid && seen.has(it.uuid)) return;
       if (it.uuid) seen.add(it.uuid);
       // 생각만 있는 메시지는 "생각 보기" 를 켰을 때만 (안 그러면 빈 줄만 남는다)
-      const onlyThinking = it.blocks.every((b) => b.t === 'thinking');
+      const onlyThinking = it.blocks.every((b) => b.t === 'thinking');  // 소식과 섞이는 일은 없다
       if (onlyThinking && !showThinking) {
         pendingThinking.push(it);
         return;
       }
+      /*
+       * 시스템 소식(작업 알림·이어쓰기 안내)은 사람이 보낸 말이 아니다.
+       * 말풍선에 넣으면 "내가 쓰지도 않은 말" 이 내 쪽에 잔뜩 쌓인다 — 가운데
+       * 작은 줄로 따로 둔다.
+       */
+      const noteBlocks = it.blocks.filter((b) => b.t === 'note');
+      const rest = it.blocks.filter((b) => b.t !== 'note');
+      if (noteBlocks.length) {
+        ctx.group = null;
+        const sys = document.createElement('div');
+        sys.className = 'ccv-msg ccv-sys';
+        for (const b of noteBlocks) sys.appendChild(blockEl(b));
+        host.appendChild(sys);
+        if (!rest.length) return;
+      }
+
       // 도구 호출만 있는 답은 묶음에 쌓는다 (이어지는 것끼리 한 덩이로)
-      const onlyTools = it.role === 'assistant' && it.blocks.length > 0 && it.blocks.every((b) => b.t === 'tool');
+      const onlyTools = it.role === 'assistant' && rest.length > 0 && rest.every((b) => b.t === 'tool');
       if (onlyTools) {
         const g = ensureToolGroup(host, ctx);
-        for (const b of it.blocks) {
+        for (const b of rest) {
           g.body.appendChild(blockEl(b));
           g.count += 1;
           g.names.push(b.name || '도구');
@@ -429,10 +462,10 @@ window.ClaudeChat = (function () {
         return;
       }
       // 도구 결과만 있는 사용자 메시지는 그 도구 아래에 붙인다 (말풍선을 만들지 않는다)
-      const onlyResults = it.role === 'user' && it.blocks.every((b) => b.t === 'result');
+      const onlyResults = it.role === 'user' && rest.length > 0 && rest.every((b) => b.t === 'result');
       if (onlyResults) {
         const box = ctx.group && ctx.group.el.parentNode === host ? ctx.group.body : blocksBoxIn(host);
-        for (const b of it.blocks) box.appendChild(blockEl(b));
+        for (const b of rest) box.appendChild(blockEl(b));
         if (ctx.group) syncToolGroup(ctx.group);
         return;
       }
@@ -458,13 +491,13 @@ window.ClaudeChat = (function () {
       ctx.last = it.role;
       const blocks = document.createElement('div');
       blocks.className = 'ccv-blocks';
-      for (const b of it.blocks) blocks.appendChild(blockEl(b));
+      for (const b of rest) blocks.appendChild(blockEl(b));
       msg.appendChild(blocks);
       /*
        * 답 한 덩이를 통째로 복사하는 단추 (웹 Claude 처럼 평소에는 숨어 있다).
        * 글만 담는다 — 도구 호출·결과는 사람이 옮겨 쓸 글이 아니다.
        */
-      const plain = it.blocks.filter((b) => b.t === 'text' || b.t === 'cmd').map((b) => b.text).join('\n\n');
+      const plain = rest.filter((b) => b.t === 'text' || b.t === 'cmd').map((b) => b.text).join('\n\n');
       if (it.role === 'assistant' && plain.trim()) {
         const acts = document.createElement('div');
         acts.className = 'ccv-acts';
