@@ -243,12 +243,14 @@ app.whenReady().then(async () => {
   // (대화가 짧아 스크롤이 생기지 않으므로, 잠시 창을 좁혀 밀려나게 만든다)
   const away = await js(`(async () => { const r = activeLeaf().chat.el, log = r.querySelector('.ccv-log');
     const keep = log.style.cssText;
-    log.style.flex = 'none'; log.style.height = '60px'; log.scrollTop = 0;
+    // 바닥 판정(80px) 보다 확실히 멀어지도록 창을 아주 작게 줄인다
+    log.style.flex = 'none'; log.style.height = '24px'; log.scrollTop = 0;
     activeLeaf().chat.sync(); await new Promise(f => setTimeout(f, 60));
     const t = r.querySelector('.ccv-state').textContent;
     log.style.cssText = keep; log.scrollTop = log.scrollHeight; activeLeaf().chat.sync();
     return t })()`);
-  ok('위를 보고 있을 때만 머리줄이 상태를 알려 준다', away.includes('작업 중'), JSON.stringify(away));
+  ok('위를 보고 있을 때만 머리줄이 상태를 알려 준다', away.includes('작업 중'),
+    JSON.stringify(away));
 
   // 멈춤 단추 — 입력창(전송) 왼쪽에 붙어 있고, 돌고 있을 때만 보인다
   ok('돌고 있으면 전송 버튼 옆에 멈춤 단추가 보인다',

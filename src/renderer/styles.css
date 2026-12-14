@@ -3933,15 +3933,20 @@ body.is-mac #mac-spacer {
 .pane-tools button.hidden { display: none; }
 
 /* =======================================================================
- * Claude 채팅 화면
+ * Claude 채팅 화면 — 웹 Claude(그리고 t3 code)와 같은 모양
  *
- * 터미널에서 도는 Claude Code 를 "읽기 좋은 대화" 로 비춘다. 웹 Claude 와 같은
- * 구조로 둔다 — 가운데 한 칸(글 폭), 사람 말은 오른쪽 말풍선, Claude 의 답은
- * 바탕 없이 글 그대로, 도구 호출과 결과는 접힌 카드, 지금 상태는 대화의 맨 끝.
+ * 수치는 t3code 의 채팅 뷰에서 그대로 가져왔다.
+ *   글 칸 너비      46rem (--chat-content-max-width)
+ *   본문           14px / 1.625 (text-sm leading-relaxed)
+ *   문단 간격       0.65rem
+ *   사람 말풍선      오른쪽 · 최대 80% · 모서리 16px · 안쪽 12px
+ *   Claude 의 답    말풍선 없이 글 그대로
+ *   도구 줄         한 줄짜리 — [아이콘 24px] [한 줄 요약(넘치면 …)] [시각]
+ *   펼친 속내용      왼쪽으로 30px 들여쓰고, 최대 384px 안에서 스크롤
+ *   입력창          모서리 16px · 1px 테두리 · 아주 옅은 그림자
  *
- * 넘침 규칙(중요): 이 화면은 가로로 절대 밀리지 않는다. 긴 URL·긴 한 단어·넓은
- * 표·넓은 코드가 들어와도 글상자 밖으로 삐져나가지 않게, 바깥은 overflow-x 를
- * 막고 안쪽(코드·표)만 각자 스크롤한다.
+ * 글꼴도 같은 스택을 쓴다. 이름표("나"·"Claude")는 눈에 보이지 않는다 —
+ * 웹 Claude 처럼 말풍선과 들여쓰기만으로 누가 말했는지 드러난다.
  * ======================================================================= */
 
 .ccv {
@@ -3952,11 +3957,36 @@ body.is-mac #mac-spacer {
   background: var(--bg);
   color: var(--fg);
   min-height: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans KR', 'Malgun Gothic', sans-serif;
-  /* 글 한 칸의 너비 — 너무 넓으면 눈이 줄을 잃는다 */
-  --ccv-col: 760px;
-  --ccv-soft: rgba(127, 135, 146, 0.1);
-  --ccv-soft-2: rgba(127, 135, 146, 0.16);
+
+  /* t3 와 같은 글꼴 스택 */
+  --ccv-sans: -apple-system, BlinkMacSystemFont, 'Inter Variable', 'Segoe UI', system-ui,
+    'Noto Sans KR', 'Malgun Gothic', sans-serif;
+  --ccv-mono: ui-monospace, 'SF Mono', 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace;
+
+  /* 글 칸과 색 (어두운 쪽 기본값 — 밝은 쪽은 아래에서 다시 준다) */
+  /* 46rem · 0.75rem (t3 값). 앱 기본 글자가 13px 이라 rem 이 아니라 px 로 고정한다 */
+  --ccv-col: 736px;
+  --ccv-gutter: 12px;
+  --ccv-fg: #f5f5f5;
+  --ccv-muted: #a3a3a3;
+  --ccv-line: rgba(255, 255, 255, 0.08);
+  --ccv-msg: #1e1e1e;
+  --ccv-card: rgba(255, 255, 255, 0.04);
+  --ccv-accent: #6b9bff;
+  --ccv-danger: #f87171;
+
+  font-family: var(--ccv-sans);
+  font-size: 14px;
+  line-height: 1.625;
+}
+html.ui-light .ccv {
+  --ccv-fg: #1f2328;
+  --ccv-muted: #71717a;
+  --ccv-line: #e4e4e7;
+  --ccv-msg: #ebebed;
+  --ccv-card: #fafafa;
+  --ccv-accent: #0969da;
+  --ccv-danger: #cf222e;
 }
 .ccv.hidden { display: none; }
 
@@ -3966,269 +3996,219 @@ body.is-mac #mac-spacer {
   align-items: center;
   gap: 10px;
   padding: 7px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--chrome);
+  border-bottom: 1px solid var(--ccv-line);
+  background: transparent;
   flex: none;
 }
 .ccv-title {
   font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.01em;
+  color: var(--ccv-fg);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 50%;
 }
-.ccv-state { font-size: 11px; color: var(--fg-dim); white-space: nowrap; }
+.ccv-state { font-size: 11px; color: var(--ccv-muted); white-space: nowrap; }
 .ccv-state.ccv-busy { color: #d8a657; }
 .ccv-state.ccv-wait { color: var(--ok); }
 .ccv-hbtn {
   height: 24px;
   padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
+  border-radius: 8px;
+  border: 1px solid var(--ccv-line);
   background: transparent;
-  color: var(--fg-dim);
+  color: var(--ccv-muted);
+  font-family: inherit;
   font-size: 11px;
   white-space: nowrap;
   cursor: pointer;
 }
-.ccv-hbtn:hover { color: var(--fg); border-color: var(--accent); }
-.ccv-hbtn.on { color: var(--fg); border-color: var(--accent); background: var(--accent-dim); }
+.ccv-hbtn:hover { color: var(--ccv-fg); border-color: var(--ccv-accent); }
+.ccv-hbtn.on { color: var(--ccv-fg); border-color: var(--ccv-accent); background: rgba(107, 155, 255, 0.12); }
 
 /* -------------------------------- 본문 --------------------------------- */
 .ccv-log {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  overflow-x: hidden; /* 가로로는 절대 밀리지 않는다 */
-  padding: 20px 0 28px;
+  overflow-x: hidden;
+  padding: 16px 0 24px;
   user-select: text;
-  /*
-   * 부드러운 스크롤은 쓰지 않는다. 새 글이 올 때마다 바닥으로 따라가는 화면에서는
-   * 애니메이션이 밀려 글이 흔들려 보이고, "새 글" 로 뛰어내릴 때도 한참 걸린다.
-   */
   overflow-anchor: none;
   scrollbar-width: thin;
 }
-.ccv-log::-webkit-scrollbar { width: 10px; }
-.ccv-log::-webkit-scrollbar-thumb {
-  background: var(--ccv-soft-2);
-  border-radius: 6px;
-  border: 3px solid transparent;
-  background-clip: content-box;
-}
-.ccv-log::-webkit-scrollbar-thumb:hover { background: rgba(127, 135, 146, 0.4); background-clip: content-box; }
-.ccv-empty { color: var(--fg-dim); font-size: 13px; text-align: center; padding: 40px 24px; }
+.ccv-log::-webkit-scrollbar { width: 6px; }
+.ccv-log::-webkit-scrollbar-track { background: transparent; }
+.ccv-log::-webkit-scrollbar-thumb { background: var(--ccv-line); border-radius: 3px; }
+.ccv-empty { color: var(--ccv-muted); font-size: 13px; text-align: center; padding: 40px 24px; }
 
-/* 한 덩어리(메시지)는 가운데 정렬된 글 폭 안에 */
+/* 한 덩어리(메시지)는 가운데 글 칸 안에 (t3 의 .chat-content-lane) */
 .ccv-msg {
   max-width: var(--ccv-col);
   margin: 0 auto;
-  padding: 0 24px 20px;
+  padding: 0 var(--ccv-gutter) 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
   min-width: 0;
+}
+/*
+ * 이름표("나"·"Claude")는 눈에 보이지 않는다 — 웹 Claude 와 같다.
+ * 대신 올려놓으면 그 줄의 시각이 뜬다 (t3 의 TimelineRowTimestamp 자리).
+ */
+.ccv-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 .ccv-who {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
+  justify-content: flex-end;
+  min-height: 14px;
   font-size: 11px;
-  font-weight: 600;
-  color: var(--fg-dim);
-  letter-spacing: 0.02em;
+  color: var(--ccv-muted);
+  opacity: 0;
+  transition: opacity 0.15s;
 }
-.ccv-when { font-size: 10px; font-weight: 400; color: var(--fg-dim); opacity: 0.7; font-variant-numeric: tabular-nums; }
+.ccv-assistant .ccv-who { justify-content: flex-start; }
+.ccv-msg:hover .ccv-who { opacity: 1; }
+.ccv-when { font-variant-numeric: tabular-nums; }
 .ccv-blocks {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
   min-width: 0;
   max-width: 100%;
-  font-size: 15px;
-  line-height: 1.72;
 }
 
-/* 사람이 쓴 말: 오른쪽에 붙은 말풍선 */
-.ccv-user { align-items: flex-end; }
-.ccv-user .ccv-who { padding-right: 4px; }
+/* 사람이 쓴 말: 오른쪽 말풍선 (최대 80% · 모서리 16px · 안쪽 12px) */
+.ccv-user { align-items: flex-end; padding-bottom: 12px; }
 .ccv-user .ccv-blocks {
   align-self: flex-end;
-  max-width: 82%;
-  background: var(--accent-dim);
-  border-radius: 16px 16px 5px 16px;
-  padding: 10px 15px;
-  font-size: 14.5px;
-  line-height: 1.68;
-  overflow-wrap: anywhere; /* 긴 URL·긴 한 단어도 말풍선 안에서 접힌다 */
+  max-width: 80%;
+  background: var(--ccv-msg);
+  color: var(--ccv-fg);
+  border-radius: 16px;
+  padding: 12px;
+  overflow-wrap: anywhere;
 }
-html:not(.ui-light) .ccv-user .ccv-blocks { background: #1b2a3d; }
 
-/* Claude 의 답: 바탕 없이 글 그대로 (읽기 좋게) */
+/* Claude 의 답: 바탕 없이 글 그대로 */
+.ccv-assistant { padding-bottom: 10px; }
 .ccv-assistant .ccv-blocks { max-width: 100%; }
 
-/* 생각은 기본으로 감춘다 (머리줄의 "생각 보기" 로 켠다) */
+/* 생각 — 기본으로 감추고 머리줄의 "생각 보기" 로 켠다 */
 .ccv-think { display: none; }
 .ccv-thinking .ccv-think {
   display: block;
+  color: var(--ccv-muted);
   font-style: italic;
-  color: var(--fg-dim);
-  border-left: 2px solid var(--border);
-  padding: 2px 0 2px 12px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 13px;
-  line-height: 1.7;
+  padding-left: 30px;
+  font-size: 14px;
+  line-height: 1.625;
 }
 
-/* 슬래시 명령 (/model 처럼) */
+/* 슬래시 명령 */
 .ccv-cmd {
   align-self: flex-start;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px;
-  color: var(--accent);
-  background: var(--accent-dim);
-  border-radius: 7px;
-  padding: 3px 9px;
+  font-family: var(--ccv-mono);
+  font-size: 13px;
+  color: var(--ccv-accent);
+  padding: 2px 0;
   max-width: 100%;
   overflow-wrap: anywhere;
 }
 
-/* 시스템 소식 — 사람이 보낸 말이 아니다 (작업 알림 · 이어쓰기 안내) */
-.ccv-sys { align-items: center; gap: 4px; }
-.ccv-note {
-  max-width: 100%;
-  min-width: 0;
-  font-size: 11.5px;
-  color: var(--fg-dim);
-  background: var(--ccv-soft);
-  border-radius: 999px;
-  padding: 3px 12px;
-  overflow-wrap: anywhere;
-  text-align: center;
-}
-details.ccv-note { border-radius: 10px; text-align: left; }
-details.ccv-note > summary {
-  cursor: pointer;
-  list-style: none;
-  text-align: center;
-}
-details.ccv-note > summary::-webkit-details-marker { display: none; }
-details.ccv-note > summary::before { content: '▸ '; opacity: 0.7; }
-details.ccv-note[open] > summary::before { content: '▾ '; }
-details.ccv-note > pre {
-  margin: 6px 0 2px;
-  padding: 8px 10px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  max-height: 260px;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
-  line-height: 1.55;
-}
-
-/* ------------------------- 도구 호출 묶음(접기) ------------------------- */
-/* 이어지는 도구 호출은 한 덩이로 접어 둔다 — 머리줄을 누르면 펼쳐진다 */
-.ccv-tools-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  text-align: left;
-  background: var(--ccv-soft);
-  border: 1px solid transparent;
-  border-radius: 9px;
-  padding: 6px 11px;
-  color: var(--fg-dim);
-  font-size: 12px;
-  cursor: pointer;
-}
-.ccv-tools-head:hover { border-color: var(--accent); color: var(--fg); }
-.ccv-tools-head.hidden { display: none; }
-.ccv-tools-n { flex: none; font-weight: 600; }
-.ccv-tools-last {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
-  opacity: 0.85;
-}
-.ccv-tools-body.hidden { display: none; }
-.ccv-tools .ccv-tools-body { gap: 4px; }
-
-/* ---------------------------- 도구 호출/결과 ---------------------------- */
-.ccv-tool { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+/* --------------------------- 도구 줄 (한 줄) ---------------------------- */
+/*
+ * t3 의 WorkLogRow 와 같은 모양:
+ *   [아이콘 24px 칸] [요약 — 넘치면 … 로 자름] [시각(올려놓으면 보임)]
+ * 카드도 테두리도 없다. 줄 하나가 곧 한 번의 도구 호출이다.
+ */
+.ccv-tool { display: flex; flex-direction: column; min-width: 0; }
 .ccv-tool-line {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 6px;
   width: 100%;
   min-width: 0;
+  min-height: 24px;
+  padding: 2px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ccv-muted);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.625;
   text-align: left;
-  background: var(--ccv-soft);
-  border: 1px solid transparent;
-  border-radius: 9px;
-  padding: 6px 11px;
-  color: var(--fg-dim);
-  font-size: 12px;
   cursor: pointer;
 }
-.ccv-tool-line:hover { border-color: var(--accent); color: var(--fg); }
-.ccv-tool-name {
-  color: var(--accent);
-  font-weight: 600;
+.ccv-tool-line:hover { background: var(--ccv-card); color: var(--ccv-fg); }
+.ccv-tool-ico {
   flex: none;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ccv-muted);
 }
+.ccv-tool-ico svg { width: 16px; height: 16px; stroke-width: 2; }
+.ccv-tool-name { flex: none; color: var(--ccv-fg); font-weight: 500; }
 .ccv-tool-sum {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  opacity: 0.9;
+  color: var(--ccv-muted);
+  font-family: var(--ccv-mono);
+  font-size: 13px;
 }
-.ccv-caret { flex: none; font-size: 10px; opacity: 0.7; }
+.ccv-caret { display: none; }
+/* 펼친 속내용 — 왼쪽으로 들여쓰고 그 안에서만 스크롤 */
 .ccv-tool-body,
 .ccv-result pre {
-  margin: 0;
-  padding: 9px 12px;
-  background: var(--ccv-soft);
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.6;
-  max-height: 320px;
+  margin: 2px 0 6px 30px;
+  padding: 10px 12px;
+  background: var(--ccv-card);
+  border: 1px solid var(--ccv-line);
+  border-radius: 10px;
+  font-family: var(--ccv-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  max-height: 384px;
   overflow: auto;
   white-space: pre-wrap;
-  overflow-wrap: anywhere; /* 긴 한 줄도 접어서 가로 스크롤을 만들지 않는다 */
-  color: var(--fg);
+  overflow-wrap: anywhere;
+  color: var(--ccv-fg);
 }
 .ccv-tool-body.hidden { display: none; }
-.ccv-result { font-size: 12px; color: var(--fg-dim); min-width: 0; }
+
+/* 도구 결과도 같은 줄 모양으로 */
+.ccv-result { min-width: 0; font-size: 14px; color: var(--ccv-muted); }
 .ccv-result summary {
-  cursor: pointer;
-  padding: 2px 2px 2px 4px;
-  list-style: none;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
-  min-width: 0;
+  min-height: 24px;
+  padding: 2px 2px 2px 30px;
+  border-radius: 6px;
+  cursor: pointer;
+  list-style: none;
 }
 .ccv-result summary::-webkit-details-marker { display: none; }
-.ccv-result summary:hover { color: var(--fg); }
+.ccv-result summary:hover { background: var(--ccv-card); color: var(--ccv-fg); }
 .ccv-res-label { flex: none; }
 .ccv-res-peek {
   flex: 1;
@@ -4236,107 +4216,244 @@ details.ccv-note > pre {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11.5px;
-  opacity: 0.8;
+  font-family: var(--ccv-mono);
+  font-size: 13px;
+  opacity: 0.85;
 }
 .ccv-res-peek.hidden { display: none; }
-.ccv-result.ccv-err summary { color: var(--danger); }
-.ccv-result.ccv-err pre { border-color: var(--danger); }
-.ccv-result[open] pre { margin-top: 5px; }
+.ccv-result.ccv-err summary { color: var(--ccv-danger); }
+.ccv-result.ccv-err pre { border-color: var(--ccv-danger); }
 
-/* ------------------------- 마크다운(채팅용 조정) ------------------------- */
-/* .ac-md 를 바탕으로 쓰고, 읽기 쉬운 크기·여백만 여기서 다시 잡는다 */
-.ccv-md {
-  font-size: 15px;
-  line-height: 1.72;
+/* 이어지는 도구 호출 묶음 */
+.ccv-tools-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  min-height: 24px;
+  padding: 2px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ccv-muted);
+  font-family: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.ccv-tools-head:hover { background: var(--ccv-card); color: var(--ccv-fg); }
+.ccv-tools-head.hidden { display: none; }
+.ccv-tools-n { flex: none; color: var(--ccv-fg); font-weight: 500; }
+.ccv-tools-last {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ccv-mono);
+  font-size: 13px;
+}
+.ccv-tools-body.hidden { display: none; }
+.ccv-tools .ccv-tools-body { gap: 0; }
+
+/* 시스템 소식 — 가운데 작은 글 (웹 Claude 의 구분선 자리) */
+.ccv-sys { align-items: center; gap: 4px; padding-bottom: 10px; }
+.ccv-note {
   max-width: 100%;
   min-width: 0;
+  font-size: 12px;
+  color: var(--ccv-muted);
+  text-align: center;
   overflow-wrap: anywhere;
+}
+details.ccv-note { text-align: left; }
+details.ccv-note > summary { cursor: pointer; list-style: none; text-align: center; }
+details.ccv-note > summary::-webkit-details-marker { display: none; }
+details.ccv-note > pre {
+  margin: 6px 0 2px;
+  padding: 10px 12px;
+  background: var(--ccv-card);
+  border: 1px solid var(--ccv-line);
+  border-radius: 10px;
+  max-height: 384px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--ccv-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+/* ------------------------- 마크다운 (t3 와 같은 수치) ------------------------- */
+.ccv-md {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 14px;
+  line-height: 1.625;
+  color: var(--ccv-fg);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .ccv-md > *:first-child { margin-top: 0; }
 .ccv-md > *:last-child { margin-bottom: 0; }
-.ccv-md p { margin: 0 0 11px; }
-.ccv-md ul, .ccv-md ol { margin: 0 0 11px; padding-left: 22px; }
-.ccv-md li { margin: 3px 0; }
-.ccv-md li > p { margin: 0 0 4px; }
-.ccv-md h1 { font-size: 19px; margin: 20px 0 8px; }
-.ccv-md h2 { font-size: 17px; margin: 18px 0 8px; }
-.ccv-md h3 { font-size: 15.5px; margin: 16px 0 6px; }
-.ccv-md h4, .ccv-md h5, .ccv-md h6 { font-size: 14.5px; margin: 14px 0 6px; }
-.ccv-md h1, .ccv-md h2, .ccv-md h3, .ccv-md h4 { color: var(--fg); font-weight: 650; line-height: 1.4; }
-.ccv-md blockquote {
-  margin: 0 0 11px;
-  padding: 3px 0 3px 14px;
-  border-left: 3px solid var(--ccv-soft-2);
-  color: var(--fg-dim);
+.ccv-md p,
+.ccv-md ul,
+.ccv-md ol,
+.ccv-md blockquote,
+.ccv-md pre,
+.ccv-md .md-code { margin: 10px 0; }
+.ccv-md h1, .ccv-md h2, .ccv-md h3, .ccv-md h4, .ccv-md h5, .ccv-md h6 {
+  margin: 20px 0 8px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ccv-fg);
 }
-.ccv-md hr { margin: 16px 0; border-top-color: var(--border); }
-.ccv-md a.md-link { color: var(--accent); text-decoration: none; overflow-wrap: anywhere; }
+.ccv-md h1 { font-size: 20px; }
+.ccv-md h2 { font-size: 18px; }
+.ccv-md h3 { font-size: 16px; }
+.ccv-md h4, .ccv-md h5, .ccv-md h6 { font-size: 14px; }
+.ccv-md h6 { color: var(--ccv-muted); }
+.ccv-md ul { padding-inline-start: 20px; list-style-type: disc; }
+.ccv-md ol { padding-inline-start: 20px; list-style-type: decimal; }
+.ccv-md ul ul { list-style-type: circle; }
+.ccv-md ul ul ul { list-style-type: square; }
+.ccv-md ol ol { list-style-type: lower-alpha; }
+.ccv-md ol ol ol { list-style-type: lower-roman; }
+.ccv-md ul ul, .ccv-md ul ol, .ccv-md ol ul, .ccv-md ol ol { margin: 4px 0 0; }
+.ccv-md li + li { margin-top: 4px; }
+.ccv-md blockquote {
+  margin-inline: 0;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--ccv-line);
+  color: var(--ccv-muted);
+}
+.ccv-md hr { border: none; border-top: 1px solid var(--ccv-line); margin: 16px 0; }
+.ccv-md a.md-link { color: var(--ccv-accent); text-decoration: none; overflow-wrap: anywhere; }
 .ccv-md a.md-link:hover { text-decoration: underline; }
 .ccv-md code {
-  font-size: 13px;
-  padding: 1.5px 5px;
-  border-radius: 5px;
-  background: var(--ccv-soft);
+  font-family: var(--ccv-mono);
+  font-size: 0.9em;
+  background: var(--ccv-card);
   border: none;
-  color: var(--fg);
+  border-radius: 4px;
+  padding: 0.1em 0.3em;
+  color: inherit;
   overflow-wrap: anywhere;
 }
-/* 표: 넓으면 표 안에서만 가로로 민다 */
+/* 표 — 줄 구분선만, 바깥 칸은 글과 나란히 (t3 와 같다) */
 .ccv-md table.md-table {
-  display: block;
-  width: max-content;
-  max-width: 100%;
-  overflow-x: auto;
-  font-size: 13px;
-  margin: 0 0 12px;
-  border-radius: 8px;
+  display: table;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  margin: 10px 0;
+  overflow-wrap: normal;
+  word-break: normal;
 }
-.ccv-md table.md-table th, .ccv-md table.md-table td {
-  padding: 6px 11px;
-  border-color: var(--border);
-  overflow-wrap: anywhere;
+.ccv-md table.md-table th,
+.ccv-md table.md-table td {
+  border: none;
+  padding: 7px 12px;
+  /* 한글은 글자마다 꺾이면 칸 안에서 말이 토막 난다 — 띄어쓰기에서만 꺾는다 */
+  word-break: keep-all;
+  text-align: start;
+  vertical-align: top;
 }
-.ccv-md table.md-table th { background: var(--ccv-soft-2); color: var(--fg); font-weight: 600; }
-.ccv-md table.md-table tbody tr:nth-child(even) { background: var(--ccv-soft); }
-/* 코드블록: 안에서만 가로로 민다. 언어 이름과 복사 단추는 위쪽에 */
-.ccv-md .md-code { margin: 0 0 12px; }
+.ccv-md table.md-table :is(th, td):first-child { padding-inline-start: 0; }
+.ccv-md table.md-table :is(th, td):last-child { padding-inline-end: 0; }
+.ccv-md table.md-table thead th {
+  background: transparent;
+  color: var(--ccv-fg);
+  font-weight: 600;
+  padding-block: 9px;
+  border-bottom: 1px solid var(--ccv-line);
+}
+.ccv-md table.md-table tbody td { border-bottom: 1px solid var(--ccv-line); }
+.ccv-md table.md-table tbody tr:nth-child(even) { background: transparent; }
+/* 코드블록 */
+.ccv-md .md-code { position: relative; }
 .ccv-md pre.md-pre {
+  margin: 0;
   padding: 24px 14px 12px;
-  border-radius: 10px;
-  border-color: var(--border);
+  border-radius: 12px;
+  border: 1px solid var(--ccv-line);
+  background: var(--ccv-card);
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: thin;
 }
-.ccv-md pre.md-pre code { font-size: 12.5px; line-height: 1.65; }
-/*
- * 코드는 줄을 꺾지 않고 코드블록 안에서만 가로로 민다 (웹 Claude 와 같게).
- * 바깥에서 물려받은 "아무 데서나 꺾기" 가 코드까지 꺾으면 들여쓰기가 무너진다.
- */
+.ccv-md pre.md-pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ccv-fg);
+}
 .ccv-md pre.md-pre,
 .ccv-md pre.md-pre code { overflow-wrap: normal; word-break: normal; }
-.ccv-md .md-code .md-lang { top: 6px; left: 13px; font-size: 10.5px; letter-spacing: 0.04em; }
-.ccv-md .md-code .md-copy { top: 5px; right: 6px; opacity: 0.55; }
+.ccv-md .md-code .md-lang {
+  position: absolute;
+  top: 6px;
+  left: 14px;
+  font-size: 11px;
+  color: var(--ccv-muted);
+  pointer-events: none;
+}
+.ccv-md .md-code .md-copy {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--ccv-line);
+  background: transparent;
+  color: var(--ccv-muted);
+  font-family: inherit;
+  font-size: 11px;
+  opacity: 0;
+  transition: opacity 0.12s;
+  cursor: pointer;
+}
 .ccv-md .md-code:hover .md-copy { opacity: 1; }
-.ccv-md img { max-width: 100%; height: auto; border-radius: 8px; }
+.ccv-md img { display: inline-block; max-width: 100%; height: auto; border-radius: 8px; }
+
+/* 답 아래의 작은 단추 줄 (올려놓을 때만) */
+.ccv-acts { display: flex; gap: 6px; height: 18px; padding-left: 2px; }
+.ccv-act {
+  padding: 0 6px;
+  height: 18px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--ccv-muted);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.ccv-msg:hover .ccv-act { opacity: 1; }
+.ccv-act:hover { color: var(--ccv-fg); background: var(--ccv-card); }
 
 /* --------------------- 대화 끝의 "지금 상태" 한 줄 ---------------------- */
-/* 따로 띠를 만들지 않고 말풍선과 같은 흐름 안에 둔다 (웹 Claude 와 같은 자리) */
 .ccv-work.hidden { display: none; }
 .ccv-work-row {
   display: flex;
   align-items: center;
-  gap: 9px;
-  font-size: 12.5px;
-  color: var(--fg-dim);
+  gap: 8px;
+  min-height: 24px;
+  font-size: 14px;
+  color: var(--ccv-muted);
   min-width: 0;
 }
 .ccv-work-dot {
   flex: none;
   width: 8px;
   height: 8px;
+  margin-left: 8px;
   border-radius: 50%;
   background: #d8a657;
   animation: ccv-pulse 1.4s ease-out infinite;
@@ -4351,35 +4468,15 @@ details.ccv-note > pre {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-family: var(--ccv-mono);
+  font-size: 13px;
   color: #d8a657;
 }
-/* 끝남 / 중단됨 — 색만 바꿔 조용히 남긴다 */
+.ccv-work-stop { display: none; }
 .ccv-work.ccv-done .ccv-work-dot { background: var(--ok); animation: none; }
-.ccv-work.ccv-done .ccv-work-text { color: var(--ok); }
-.ccv-work.ccv-cancel .ccv-work-dot { background: var(--fg-dim); animation: none; }
-.ccv-work.ccv-cancel .ccv-work-text { color: var(--fg-dim); }
-
-/* 답 아래의 작은 단추 줄 (평소에는 숨어 있다 — 웹 Claude 와 같게) */
-.ccv-acts { display: flex; gap: 6px; height: 18px; }
-.ccv-act {
-  padding: 0 8px;
-  height: 20px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: transparent;
-  color: var(--fg-dim);
-  font-size: 10.5px;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.12s;
-}
-.ccv-msg:hover .ccv-act { opacity: 0.75; }
-.ccv-act:hover { opacity: 1; color: var(--fg); border-color: var(--accent); }
-
-/* 중첩 목록은 바깥 목록과 붙여 둔다 */
-.ccv-md ul ul, .ccv-md ul ol, .ccv-md ol ul, .ccv-md ol ol { margin-bottom: 0; }
+.ccv-work.ccv-done .ccv-work-text { color: var(--ccv-muted); }
+.ccv-work.ccv-cancel .ccv-work-dot { background: var(--ccv-muted); animation: none; }
+.ccv-work.ccv-cancel .ccv-work-text { color: var(--ccv-muted); }
 
 /* ------------------------------ 승인 버튼 ------------------------------- */
 .ccv-ask {
@@ -4389,31 +4486,31 @@ details.ccv-note > pre {
   gap: 10px;
   flex-wrap: wrap;
   width: 100%;
-  padding: 10px 24px;
-  border-top: 1px solid var(--border);
-  background: var(--chrome);
-  font-size: 12px;
-  color: var(--fg-dim);
+  padding: 10px var(--ccv-gutter);
+  border-top: 1px solid var(--ccv-line);
+  font-size: 13px;
+  color: var(--ccv-muted);
   flex: none;
 }
 .ccv-ask.hidden { display: none; }
 .ccv-ask-label { flex: none; }
 .ccv-ask-btns { display: flex; gap: 7px; flex-wrap: wrap; min-width: 0; }
 .ccv-askbtn {
-  height: 27px;
+  height: 28px;
   max-width: 320px;
-  padding: 0 13px;
+  padding: 0 14px;
   border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--fg);
-  font-size: 12px;
+  border: 1px solid var(--ccv-line);
+  background: transparent;
+  color: var(--ccv-fg);
+  font-family: inherit;
+  font-size: 13px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   cursor: pointer;
 }
-.ccv-askbtn:hover { border-color: var(--accent); background: var(--accent-dim); }
+.ccv-askbtn:hover { border-color: var(--ccv-accent); background: var(--ccv-card); }
 
 /* -------------------------------- 입력창 -------------------------------- */
 .ccv-foot {
@@ -4424,7 +4521,7 @@ details.ccv-note > pre {
   width: 100%;
   max-width: var(--ccv-col);
   margin: 0 auto;
-  padding: 10px 24px 16px;
+  padding: 8px var(--ccv-gutter) 16px;
   min-width: 0;
 }
 .ccv-input {
@@ -4432,44 +4529,44 @@ details.ccv-note > pre {
   min-width: 0;
   resize: none;
   max-height: 180px;
-  padding: 11px 14px;
-  border-radius: 14px;
-  border: 1px solid var(--border);
-  background: var(--chrome-2);
-  color: var(--fg);
-  font-family: inherit;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--ccv-line);
+  background: var(--ccv-card);
+  color: var(--ccv-fg);
+  font-family: var(--ccv-sans);
   font-size: 14px;
   line-height: 1.6;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
 }
-.ccv-input::placeholder { color: var(--fg-dim); }
-.ccv-input:focus { outline: none; border-color: var(--accent); background: var(--bg); }
-/* 작업 멈춤 — 전송 버튼 왼쪽의 동그란 단추 (돌고 있을 때만) */
+html.ui-light .ccv-input { background: #fff; border-color: rgba(0, 0, 0, 0.08); }
+.ccv-input::placeholder { color: var(--ccv-muted); }
+.ccv-input:focus { outline: none; border-color: var(--ccv-accent); }
 .ccv-stopbtn {
   flex: none;
   width: 38px;
   height: 38px;
   margin-bottom: 2px;
   border-radius: 50%;
-  border: 1px solid var(--border);
-  background: var(--chrome-2);
-  color: var(--fg-dim);
+  border: 1px solid var(--ccv-line);
+  background: transparent;
+  color: var(--ccv-muted);
   display: flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: color 0.12s, border-color 0.12s;
 }
-.ccv-stopbtn:hover { color: var(--danger); border-color: var(--danger); }
+.ccv-stopbtn:hover { color: var(--ccv-danger); border-color: var(--ccv-danger); }
 .ccv-stopbtn.hidden { display: none; }
-
 .ccv-send {
   flex: none;
   height: 42px;
   padding: 0 18px;
-  border-radius: 14px;
+  border-radius: 16px;
   border: none;
-  background: var(--accent);
+  background: var(--ccv-accent);
   color: #fff;
+  font-family: inherit;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -4478,25 +4575,23 @@ details.ccv-note > pre {
 .ccv-foot.ccv-off .ccv-input { opacity: 0.6; }
 .ccv-foot.ccv-off .ccv-send { opacity: 0.5; cursor: not-allowed; }
 
-/* 파일을 끌어다 놓는 중 — 입력창 둘레를 밝혀 둔다 */
-.ccv.ccv-dragging .ccv-input {
-  border-color: var(--accent);
-  background: var(--accent-dim);
-}
+/* 파일을 끌어다 놓는 중 */
+.ccv.ccv-dragging .ccv-input { border-color: var(--ccv-accent); }
 
 /* --------------------- 더 보기 · 새 글 알림 단추 ------------------------ */
 .ccv-more {
   display: block;
-  margin: 0 auto 18px;
+  margin: 0 auto 16px;
   padding: 5px 16px;
   border-radius: 999px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--ccv-line);
   background: transparent;
-  color: var(--fg-dim);
-  font-size: 11.5px;
+  color: var(--ccv-muted);
+  font-family: inherit;
+  font-size: 12px;
   cursor: pointer;
 }
-.ccv-more:hover { color: var(--fg); border-color: var(--accent); }
+.ccv-more:hover { color: var(--ccv-fg); border-color: var(--ccv-accent); }
 .ccv-more.hidden { display: none; }
 .ccv-new {
   position: absolute;
@@ -4505,9 +4600,10 @@ details.ccv-note > pre {
   transform: translateX(-50%);
   padding: 6px 16px;
   border-radius: 999px;
-  border: 1px solid var(--accent);
-  background: var(--accent);
+  border: none;
+  background: var(--ccv-accent);
   color: #fff;
+  font-family: inherit;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
@@ -4516,11 +4612,9 @@ details.ccv-note > pre {
 }
 .ccv-new.hidden { display: none; }
 
-/* 좁은 판에서는 여백을 줄인다 */
+/* 좁은 판 */
 @media (max-width: 720px) {
-  .ccv-msg { padding: 0 14px 16px; }
-  .ccv-foot { padding: 8px 12px 12px; }
+  .ccv-msg, .ccv-foot, .ccv-ask { padding-left: 10px; padding-right: 10px; }
   .ccv-head { padding: 5px 10px; }
-  .ccv-ask { padding: 8px 12px; }
   .ccv-user .ccv-blocks { max-width: 90%; }
 }

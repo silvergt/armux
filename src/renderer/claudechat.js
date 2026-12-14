@@ -243,6 +243,40 @@ window.ClaudeChat = (function () {
 
     /* ------------------------------- 그리기 ------------------------------- */
 
+    /*
+     * 도구 줄 맨 앞의 아이콘. t3 는 lucide 아이콘을 쓰는데, 여기서는 같은 모양을
+     * 직접 그린다(선 2px, 16px). 모르는 도구는 점 하나.
+     */
+    const ICONS = {
+      terminal: '<path d="M4 17l6-5-6-5"/><path d="M12 19h8"/>',
+      file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>',
+      pencil: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+      search: '<circle cx="11" cy="11" r="8"/><path d="M21 21l-4.3-4.3"/>',
+      spark: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/>',
+      globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15 15 0 0 1 0 20a15 15 0 0 1 0-20z"/>',
+      list: '<path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/>',
+      chevron: '<path d="M9 18l6-6-6-6"/>',
+      dot: '<circle cx="12" cy="12" r="3"/>'
+    };
+    const TOOL_ICON = {
+      bash: 'terminal', shell: 'terminal', run: 'terminal',
+      read: 'file', notebookread: 'file', view: 'file',
+      edit: 'pencil', write: 'pencil', notebookedit: 'pencil', multiedit: 'pencil',
+      glob: 'search', grep: 'search', search: 'search',
+      task: 'spark', agent: 'spark', skill: 'spark',
+      webfetch: 'globe', websearch: 'globe', fetch: 'globe',
+      todowrite: 'list', todoread: 'list'
+    };
+    function iconEl(kind) {
+      const span = document.createElement('span');
+      span.className = 'ccv-tool-ico';
+      span.innerHTML =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" ' +
+        'stroke-linejoin="round" aria-hidden="true">' + (ICONS[kind] || ICONS.dot) + '</svg>';
+      return span;
+    }
+    const toolIcon = (name) => iconEl(TOOL_ICON[String(name || '').toLowerCase()] || 'dot');
+
     function blockEl(b) {
       if (b.t === 'text') {
         const d = document.createElement('div');
@@ -288,7 +322,21 @@ window.ClaudeChat = (function () {
         const sum = b.sum || toolSummary(b.name, b.input);
         const line = document.createElement('button');
         line.className = 'ccv-tool-line';
-        line.innerHTML = `<span class="ccv-tool-name">${esc(b.name)}</span>${sum ? `<span class="ccv-tool-sum">${esc(sum)}</span>` : ''}<span class="ccv-caret">▸</span>`;
+        line.appendChild(toolIcon(b.name));
+        const nm = document.createElement('span');
+        nm.className = 'ccv-tool-name';
+        nm.textContent = b.name;
+        line.appendChild(nm);
+        if (sum) {
+          const sm2 = document.createElement('span');
+          sm2.className = 'ccv-tool-sum';
+          sm2.textContent = sum;
+          line.appendChild(sm2);
+        }
+        const caret = document.createElement('span');
+        caret.className = 'ccv-caret';
+        caret.textContent = '▸';
+        line.appendChild(caret);
         const body = document.createElement('pre');
         body.className = 'ccv-tool-body hidden';
         body.textContent = b.input;
@@ -314,13 +362,12 @@ window.ClaudeChat = (function () {
         // 접힌 줄: "▸ 결과 · 42줄"  +  첫 줄 미리보기 (넘치면 … 로 자른다)
         const label = document.createElement('span');
         label.className = 'ccv-res-label';
-        label.textContent = `${b.error ? '▸ 오류' : '▸ 결과'}${lines > 1 ? ` · ${lines}줄` : ''}`;
+        label.textContent = `${b.error ? '오류' : '결과'}${lines > 1 ? ` · ${lines}줄` : ''}`;
         const peek = document.createElement('span');
         peek.className = 'ccv-res-peek';
         peek.textContent = text.split('\n')[0].slice(0, 200);
         sm.append(label, peek);
         d.addEventListener('toggle', () => {
-          label.textContent = `${d.open ? '▾' : '▸'} ${b.error ? '오류' : '결과'}${lines > 1 ? ` · ${lines}줄` : ''}`;
           peek.classList.toggle('hidden', d.open);
         });
         const pre = document.createElement('pre');
@@ -367,8 +414,9 @@ window.ClaudeChat = (function () {
       msg.className = 'ccv-msg ccv-assistant ccv-tools';
       const head = document.createElement('button');
       head.className = 'ccv-tools-head hidden';
-      head.innerHTML =
-        '<span class="ccv-caret">▸</span><span class="ccv-tools-n"></span><span class="ccv-tools-last"></span>';
+      head.appendChild(iconEl('dot'));
+      head.innerHTML +=
+        '<span class="ccv-tools-n"></span><span class="ccv-tools-last"></span>';
       const body = document.createElement('div');
       body.className = 'ccv-blocks ccv-tools-body';
       const g = { el: msg, head, body, count: 0, names: [], last: '', open: false };
@@ -396,7 +444,6 @@ window.ClaudeChat = (function () {
         .slice(0, 3)
         .map((n) => `${n} ${tally[n]}`)
         .join(' · ');
-      g.head.querySelector('.ccv-caret').textContent = g.open ? '▾' : '▸';
       g.head.querySelector('.ccv-tools-n').textContent = `도구 ${g.count}개`;
       g.head.querySelector('.ccv-tools-last').textContent = g.open ? kinds : `${kinds} · ${g.last}`;
     }
@@ -489,7 +536,11 @@ window.ClaudeChat = (function () {
       if (it.role !== ctx.last) {
         const who = document.createElement('div');
         who.className = 'ccv-who';
-        who.textContent = it.role === 'user' ? '나' : 'Claude';
+        // 이름은 읽어 주는 기계만 읽는다 (웹 Claude 처럼 눈에는 안 보인다)
+        const nameEl = document.createElement('span');
+        nameEl.className = 'ccv-name';
+        nameEl.textContent = it.role === 'user' ? '나' : 'Claude';
+        who.appendChild(nameEl);
         const when = hhmm(it.ts);
         if (when) {
           const t = document.createElement('span');

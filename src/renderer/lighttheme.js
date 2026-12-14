@@ -174,10 +174,17 @@
     return `${scopeSelector(rule.selectorText)} { ${decls.join(' ')} }`;
   }
 
+  /*
+   * 채팅 화면(.ccv-*)은 밝은 쪽 색을 스스로 들고 있다 (웹 Claude 와 같은 팔레트).
+   * 자동 변환이 그 위에 또 색을 덮으면 입력창만 어두워지는 식으로 어긋난다.
+   */
+  const SELF_THEMED = /(^|[\s,>+~(])\.ccv(-|\b)/;
+
   function convertRules(rules) {
     const out = [];
     for (const rule of rules) {
       if (rule.type === CSSRule.STYLE_RULE) {
+        if (SELF_THEMED.test(rule.selectorText || '')) continue;
         const r = convertStyleRule(rule);
         if (r) out.push(r);
       } else if (rule.type === CSSRule.MEDIA_RULE) {
