@@ -74,6 +74,48 @@ const cut = (s) => {
   return s.length > CUT ? s.slice(0, CUT) + '\\n… (' + (s.length - CUT) + '자 더)' : s;
 };
 
+/*
+ * 도구 이름을 사람이 읽을 꼴로.
+ *   mcp__linear__create_issue → linear · create_issue
+ */
+function toolLabel(name) {
+  const n = String(name || '도구');
+  const m = /^mcp__([^_]+(?:_[^_]+)*?)__(.+)$/.exec(n);
+  return m ? m[1] + ' · ' + m[2] : n;
+}
+
+/*
+ * 도구 줄에 한 줄로 적을 요약. 도구마다 "그게 뭘 하는 건지" 를 가장 잘 말해 주는
+ * 칸이 다르다 — Grep 은 찾는 말, WebFetch 는 주소, Task 는 시킨 일처럼.
+ */
+function toolSum(name, inp) {
+  const n = String(name || '').toLowerCase();
+  const one = (v) => String(v == null ? '' : v).split('\\n')[0].slice(0, 140);
+  if (/bash|shell/.test(n)) return one(inp.command || inp.description);
+  if (/^(read|write|edit|multiedit|notebookedit|notebookread)$/.test(n)) {
+    return one(inp.file_path || inp.notebook_path || inp.path);
+  }
+  if (/glob|grep|search$/.test(n) && inp.pattern) {
+    return one(inp.pattern + (inp.path ? '  (' + inp.path + ')' : ''));
+  }
+  if (/webfetch|fetch/.test(n) && inp.url) return one(inp.url);
+  if (/websearch/.test(n) && inp.query) return one(inp.query);
+  if (/^task$/.test(n) || /agent/.test(n)) {
+    const who = inp.subagent_type ? inp.subagent_type + ': ' : '';
+    return one(who + (inp.description || inp.prompt || ''));
+  }
+  if (/todo/.test(n) && Array.isArray(inp.todos)) {
+    const now = inp.todos.find((x) => x && x.status === 'in_progress');
+    const done = inp.todos.filter((x) => x && x.status === 'completed').length;
+    return one(done + '/' + inp.todos.length + (now ? ' · ' + (now.content || '') : ''));
+  }
+  if (/skill/.test(n)) return one(inp.skill || inp.name || inp.args);
+  return one(
+    inp.command || inp.file_path || inp.path || inp.pattern || inp.url || inp.query ||
+    inp.prompt || inp.description || inp.title || inp.name || ''
+  );
+}
+
 /** 기록 한 줄 → 화면에 쓸 메시지 (아니면 null) */
 function compact(line) {
   let d;
@@ -85,7 +127,44 @@ function compact(line) {
    * 그릴 것이 없는 줄은 blocks 를 비워 돌려주고, 화면 쪽에서 상태로만 쓴다.
    */
   if (d.type === 'result') {
-    return { uuid: d.uuid, role: 'meta', meta: 'end', ts: d.timestamp || '', blocks: [] };
+    // 오류로 끝난 턴은 그 사실을 적어 준다 (그냥 조용히 끝나면 왜 멈췄는지 알 수 없다)
+    const err = /error/i.test(String(d.subtype || '')) || d.is_error === true;
+    const why = String(d.result || d.error || d.subtype || '').slice(0, 200);
+    return {
+      uuid: d.uuid,
+      role: 'meta',
+      meta: 'end',
+      ts: d.timestamp || '',
+      blocks: err ? [{ t: 'note', text: '이 턴이 오류로 끝났습니다' + (why ? ' — ' + why : '') }] : []
+    };
+  }
+  /*
+   * 권한 승인 요청. 지금 armux 세션은 --permission-mode auto 로 돌아서 보통은 오지
+   * 않지만, 오면 아무도 답하지 않아 세션이 말없이 멈춘다. 그 사실만이라도 알린다.
+   */
+  if (d.type === 'control_request') {
+    const req = d.request || {};
+    const what = String(req.tool_name || req.subtype || '').slice(0, 60);
+    return {
+      uuid: d.uuid,
+      role: 'meta',
+      meta: 'ask',
+      ts: d.timestamp || '',
+      blocks: [{ t: 'note', text: '권한 승인이 필요합니다' + (what ? ' — ' + what : '') + ' (터미널에서 확인해 주세요)' }]
+    };
+  }
+  if (d.type === 'rate_limit_event') {
+    const info = d.rate_limit_info || {};
+    if (String(info.status || '') === 'allowed') return null; // 아직 여유가 있으면 알릴 것이 없다
+    const at = Number(info.resetsAt || 0);
+    const when = at ? new Date(at * 1000).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }) : '';
+    return {
+      uuid: d.uuid,
+      role: 'meta',
+      meta: 'limit',
+      ts: d.timestamp || '',
+      blocks: [{ t: 'note', text: '사용량 한도에 걸렸습니다' + (when ? ' — ' + when + ' 에 풀립니다' : '') }]
+    };
   }
   if (d.type === 'armux') {
     const msg = d.event === 'exited'
@@ -177,13 +256,24 @@ function compact(line) {
       }
       else if (b.type === 'thinking') blocks.push({ t: 'thinking', text: cut(b.thinking) });
       else if (b.type === 'tool_use') {
-        const inp = b.input || {};
-        const sum = String(inp.command || inp.file_path || inp.path || inp.pattern || inp.prompt || inp.description || '')
-          .split('\\n')[0].slice(0, 140);
-        blocks.push({ t: 'tool', id: b.id, name: b.name, sum, input: cut(JSON.stringify(inp, null, 1)) });
+        blocks.push({
+          t: 'tool',
+          id: b.id,
+          name: toolLabel(b.name),
+          sum: toolSum(b.name, b.input || {}),
+          input: cut(JSON.stringify(b.input || {}, null, 1))
+        });
       } else if (b.type === 'tool_result') {
         let out = b.content;
-        if (Array.isArray(out)) out = out.map((x) => (x && x.type === 'text' ? x.text : '[' + ((x && x.type) || '?') + ']')).join('\\n');
+        if (Array.isArray(out)) {
+          out = out
+            .map((x) => {
+              if (x && x.type === 'text') return x.text;
+              if (x && x.type === 'image') return '[그림]';
+              return '[' + ((x && x.type) || '?') + ']';
+            })
+            .join('\\n');
+        }
         blocks.push({ t: 'result', id: b.tool_use_id, error: !!b.is_error, text: cut(out) });
       }
     }

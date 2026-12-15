@@ -521,6 +521,25 @@ window.ClaudeChat = (function () {
         ctx.last = it.role;
         return;
       }
+      /*
+       * 슬래시 명령(/login …)과 그 결과는 사람이 "쓴 말" 이 아니라 명령이다.
+       * 웹 Claude 처럼 말풍선 대신 왼쪽에 작은 줄로 둔다.
+       */
+      const onlyCmd = it.role === 'user' && rest.some((b) => b.t === 'cmd') &&
+        rest.every((b) => b.t === 'cmd' || b.t === 'result');
+      if (onlyCmd) {
+        ctx.group = null;
+        const row = document.createElement('div');
+        row.className = 'ccv-msg ccv-assistant';
+        const box = document.createElement('div');
+        box.className = 'ccv-blocks';
+        for (const b of rest) box.appendChild(blockEl(b));
+        row.appendChild(box);
+        host.appendChild(row);
+        ctx.last = it.role;
+        return;
+      }
+
       // 도구 결과만 있는 사용자 메시지는 그 도구 아래에 붙인다 (말풍선을 만들지 않는다)
       const onlyResults = it.role === 'user' && rest.length > 0 && rest.every((b) => b.t === 'result');
       if (onlyResults) {
