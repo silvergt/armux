@@ -1004,20 +1004,12 @@ window.ClaudeChat = (function () {
       if (!text.trim()) return;
       ta.value = '';
       ta.style.height = '';
-      lastPulled = ''; // 터미널 입력칸도 Enter 로 비워진다
-      /*
-       * 터미널 입력칸에는 이미 같은 글이 들어가 있다(쓰는 동안 맞춰 두었다).
-       * 그걸 모르고 통째로 다시 보내면 같은 말이 두 번 들어간다 — 모자란 만큼만
-       * 채우고 Enter 를 누른다. 터미널 쪽을 읽을 수 없으면 예전처럼 통째로 보낸다.
-       */
       if (opts.send) {
         // armux 세션: 터미널에 치는 것이 아니라 그 세션으로 한 줄을 보낸다
         streamBusy = true;
         opts.send(text);
       } else {
-        const d = termDraft();
-        const keys = d ? fillKeys(d.text, text) : rawKeys(text);
-        opts.write(`${keys}\r`);
+        opts.write(typeKeys(text) + '\r');
       }
       lastChangeAt = Date.now(); // 방금 보냈으니 한동안 자주 들여다본다
       reschedule();
@@ -1169,23 +1161,25 @@ window.ClaudeChat = (function () {
       });
     });
 
-    /* ----------------------- 두 입력칸을 같은 글로 ------------------------- */
+    /* --------------------- 터미널 입력칸과의 관계 --------------------------- */
     /*
-     * 터미널의 Claude 입력칸과 이 채팅 입력창은 결국 같은 한 줄이어야 한다.
-     * 다만 "치는 동안" 서로 고쳐 주면 글이 망가진다 — 실제로 그랬다.
+     * 규칙은 하나다. **채팅 입력창이 유일한 주인이다.**
      *
-     *   화면은 폭에 맞춰 줄이 접히고 줄 끝 공백이 잘린다. 그걸 그대로 입력창에
-     *   비추면 쓰던 띄어쓰기가 사라지고, 커서가 끝으로 튀고, 지운 글자가 되살아났다.
-     *   반대로 글자마다 터미널로 밀면, tmux 창 고르기 같은 화면에 그 글자들이
-     *   들어가 단축키가 먹지 않았다.
+     * 예전에는 터미널 화면에서 읽은 글을 채팅 입력창에 비추고, 보낼 때는 그 글과
+     * 견주어 "모자란 만큼만" 쳐 넣었다. 화면은 글이 아니라 그림이라, 길어서 접히거나
+     * 잘리거나 붙여넣기가 한 줄로 접힌 경우 우리가 읽은 글이 실제와 달랐다. 그래서
+     *   - 잘린 글이 입력창에 들어와 그대로 전송되고(앞부분만 간 메시지),
+     *   - 사람이 다시 제대로 써서 보내면 비슷한 말이 두 번 올라갔다.
      *
-     * 그래서 주고받는 때를 정해 두었다.
-     *   비추기(터미널 → 채팅) — 채팅 입력창을 건드리지 않고 있을 때만
-     *   밀기(채팅 → 터미널)   — 보낼 때, 그리고 터미널 화면으로 돌아갈 때만
-     * 두 경우 모두 "지금 화면이 Claude 일 때" 에만 한다.
+     * 이제 화면에서 읽은 글은 "보낼 글" 로 쓰지 않는다. 보낼 때는
+     *   Ctrl+U(입력칸 비우기) → 글 전체 → Enter
+     * 순으로 보낸다. 터미널에 뭐가 남아 있든 우리가 보낸 글 그대로 한 번만 들어간다.
+     *
+     * 화면에서 읽는 것은 두 가지뿐이다.
+     *   - 흐린 추천 문구(placeholder 로만 비친다)
+     *   - 승인 질문·선택지인지 (그때는 아예 건드리지 않는다)
      */
     let composing = false; // 한글 조합 중
-    let lastPulled = null; // 마지막으로 터미널에서 비춰 온 글
 
     const CHOICE_LIKE = /^\s*[\u276f>]?\s*\d+[.)]\s+\S/m;
 
@@ -1199,63 +1193,38 @@ window.ClaudeChat = (function () {
       return d;
     }
 
-    // 한글은 조합이 끝난 뒤에 (조합 중에는 입력창을 건드리지 않는다)
     ta.addEventListener('compositionstart', () => { composing = true; });
     ta.addEventListener('compositionend', () => { composing = false; });
 
-    /** 채팅에 쓴 글을 터미널 입력칸으로 옮긴다 (보낼 때·터미널로 돌아갈 때) */
+    /** 터미널 입력칸을 비우고 이 글을 치는 키 (Ctrl+U → 글) */
+    function typeKeys(text) {
+      return '\x15' + rawKeys(text); // \x15 = Ctrl+U, 입력칸 비우기
+    }
+
+    /** 채팅에 쓰던 글을 터미널 입력칸으로 옮긴다 (보내지는 않는다) */
     function pushDraft() {
       if (dead || composing) return;
       if (!opts.isReady || !opts.isReady()) return;
-      const d = termDraft();
-      if (!d) return;
-      const want = ta.value;
-      if (d.text === want) return;
-      if (d.rows > 1 && d.text.replace(/\n/g, '') === want.replace(/\n/g, '')) return; // 접혔을 뿐
-      const seq = fillKeys(d.text, want);
-      if (seq) opts.write(seq);
-      lastPulled = want;
+      if (!termDraft()) return; // 지금 화면이 Claude 가 아니면 그만둔다
+      if (!ta.value) return;
+      opts.write(typeKeys(ta.value));
     }
 
-    /** 터미널 입력칸의 글을 채팅 입력창에 비춘다 (치고 있지 않을 때만) */
-    function pullDraft() {
-      if (dead || composing) return;
+    /** 터미널 입력칸에 흐리게 떠 있는 추천 문구만 받아 온다 (글은 가져오지 않는다) */
+    function pullHint() {
+      if (dead) return;
       const d = termDraft();
-      if (!d) return;
-      // Claude 가 띄워 둔 추천 문구는 "글" 이 아니라 "안내" 로 (회색으로만 비친다)
-      if (hint !== (d.hint || '')) {
-        hint = d.hint || '';
+      const next = (d && d.hint) || '';
+      if (hint !== next) {
+        hint = next;
         updateState();
       }
-      // 사람이 채팅 입력창에 쓰고 있는 중이면 건드리지 않는다
-      if (document.activeElement === ta) return;
-      if (d.text === ta.value) {
-        lastPulled = d.text;
-        return;
-      }
-      // 채팅에만 있는 글(아직 터미널로 밀기 전)도 덮어쓰지 않는다
-      if (ta.value && ta.value !== lastPulled) return;
-      ta.value = d.text;
-      lastPulled = d.text;
-      autosize();
     }
 
     /** 글 하나를 그대로 치는 키 (여러 줄은 붙여넣기로 감싼다) */
     function rawKeys(text) {
       if (!text) return '';
       return text.includes('\n') ? `\x1b[200~${text}\x1b[201~` : text;
-    }
-
-    /**
-     * 터미널 입력칸이 from 일 때 to 가 되게 하는 키.
-     * 같은 앞부분은 두고, 남는 만큼 지우고, 모자란 만큼 친다.
-     */
-    function fillKeys(from, to) {
-      let p = 0;
-      while (p < from.length && p < to.length && from[p] === to[p]) p += 1;
-      const del = from.length - p;
-      if (del > 400) return rawKeys(to); // 화면을 잘못 읽은 것이다 — 함부로 지우지 않는다
-      return '\x7f'.repeat(del) + rawKeys(to.slice(p));
     }
 
     /*
@@ -1281,7 +1250,7 @@ window.ClaudeChat = (function () {
     const workTimer = setInterval(() => {
       if (!root.isConnected || root.offsetParent === null) return; // 가려져 있으면 쉰다
       updateState();
-      pullDraft(); // 터미널에 쓴 글을 채팅 입력창에도
+      pullHint(); // 터미널에 떠 있는 추천 문구만 회색 안내로
       leaveIfNotAgent(); // 터미널이 Claude 를 벗어났으면 따라 나간다
     }, 400);
 
