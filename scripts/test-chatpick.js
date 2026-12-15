@@ -141,6 +141,55 @@ app.whenReady().then(async () => {
   const r7 = await find({ cwd: WORK, tty: '', hint: '' });
   ok('말이 없는 껍데기는 "가장 최근" 에서 뺀다', r7 && r7.file !== PROJ_STUB(NEW_ID), JSON.stringify(r7 && r7.file));
 
+  /* ------------------- node 가 없는 서버에서도 되는가 ------------------- */
+  /*
+   * Claude Code 는 혼자 도는 실행 파일이라, node 가 아예 없는 서버가 흔하다.
+   * 그런 곳에서도 채팅이 열려야 한다 — PATH 에 꼭 필요한 도구만 남기고 확인한다.
+   */
+  {
+    const BIN = path.join(WORK, 'bin');
+    fs.mkdirSync(BIN, { recursive: true });
+    for (const t of ['sh', 'bash', 'tail', 'head', 'wc', 'sed', 'grep', 'ls', 'ps', 'cut',
+      'base64', 'printf', 'tr', 'dirname', 'cat', 'rm', 'awk']) {
+      try {
+        const real = cp.execFileSync('sh', ['-c', `command -v ${t}`], { encoding: 'utf8' }).trim();
+        if (real) fs.symlinkSync(real, path.join(BIN, t));
+      } catch (e) { /* 없는 도구는 건너뛴다 */ }
+    }
+    // 이 PATH 로 새 터미널을 띄우면 그 안에서는 node 를 찾을 수 없다
+    const savedPath = process.env.PATH;
+    const savedShell = process.env.SHELL;
+    process.env.PATH = BIN;
+    process.env.SHELL = '/bin/sh';
+    await js('createLocalGroup(); true');
+    await sleep(1800);
+    const noNode = await js(`(() => new Promise((res) => {
+      api.ssh.write(activeLeaf().sessionId, 'command -v node || echo NONODE' + String.fromCharCode(13));
+      setTimeout(() => res(true), 800);
+    }))()`);
+    process.env.PATH = savedPath;
+    process.env.SHELL = savedShell;
+
+    let nodeInPath = true;
+    try {
+      nodeInPath = Boolean(cp.execFileSync('sh', ['-c', 'command -v node'],
+        { encoding: 'utf8', env: { PATH: BIN } }).trim());
+    } catch (e) {
+      nodeInPath = false;
+    }
+    ok('이 PATH 에는 node 가 없다', nodeInPath === false, String(nodeInPath));
+
+    const found = await js(`api.claudechat.find({ sessionId: activeLeaf().sessionId,
+      cwd: ${JSON.stringify(WORK)}, tty: '', hint: ${JSON.stringify(NEXT_FILE)}, screen: [] })`);
+    ok('node 가 없어도 어느 대화인지 찾는다', Boolean(found && found.file), JSON.stringify(found));
+    const read = await js(`api.claudechat.read({ sessionId: activeLeaf().sessionId,
+      file: ${JSON.stringify(NEXT_FILE)}, mode: 'tail', n: 10 })`);
+    ok('node 가 없어도 기록을 읽는다',
+      Boolean(read && (read.items || []).length) && !read.error,
+      JSON.stringify({ error: read && read.error, 수: read && (read.items || []).length }));
+    void noNode;
+  }
+
   // 뒷정리: 우리가 띄운 가짜 프로세스만 끈다
   for (const f of [pidFile, pid2File]) {
     try {

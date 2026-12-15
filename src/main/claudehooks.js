@@ -176,7 +176,14 @@ async function runRemoteNode(sessionId, nodeScript, timeoutMs = 15000) {
   const shell = `
 N="$(command -v node 2>/dev/null)"
 if [ -z "$N" ]; then
-  for c in /usr/bin/node /usr/local/bin/node /opt/homebrew/bin/node "$HOME"/.local/bin/node "$HOME"/.nvm/versions/node/*/bin/node; do
+  # 버전 관리 도구(nvm·fnm·volta·asdf·mise·n)로 깐 node 는 로그인 셸 PATH 에 없을 수 있다
+  for c in /usr/bin/node /usr/local/bin/node /opt/homebrew/bin/node /snap/bin/node \
+    "$HOME"/.local/bin/node "$HOME"/.local/share/fnm/node-versions/*/installation/bin/node \
+    "$HOME"/.fnm/node-versions/*/installation/bin/node \
+    "$HOME"/.volta/bin/node "$HOME"/.asdf/installs/nodejs/*/bin/node \
+    "$HOME"/.local/share/mise/installs/node/*/bin/node \
+    "$HOME"/n/bin/node /usr/local/n/versions/node/*/bin/node \
+    "$HOME"/.nvm/versions/node/*/bin/node; do
     [ -x "$c" ] && N="$c"
   done
 fi
