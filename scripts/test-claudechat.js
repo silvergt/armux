@@ -319,7 +319,9 @@ app.whenReady().then(async () => {
       최신: r.textContent.includes('답변 120'),
       옛것: r.textContent.includes('질문 5'),
       더보기: !r.querySelector('.ccv-more').classList.contains('hidden') } })()`);
-    ok('처음에는 최근 대화만 그린다 (240개 중 일부)', firstLoad.수 > 0 && firstLoad.수 <= 60 && firstLoad.최신 && !firstLoad.옛것, JSON.stringify(firstLoad));
+    // 한 번에 60개쯤 그린다 (전부가 아니라 최근 것만)
+    ok('처음에는 최근 대화만 그린다 (240개 중 일부)',
+      firstLoad.수 > 0 && firstLoad.수 <= 70 && firstLoad.최신 && !firstLoad.옛것, JSON.stringify(firstLoad));
     ok('"이전 대화 더 보기" 가 나온다', firstLoad.더보기 === true);
 
     const before = firstLoad.수;
@@ -912,6 +914,86 @@ app.whenReady().then(async () => {
   ok('밝은 모드에서 채팅도 밝아진다', lum(lightBg) > 200, String(lightBg));
   await js(`(() => { window.armuxLight.apply(false); return true })()`);
   await sleep(400);
+
+  /* ------------- 내 메시지로 건너뛰기 (↑ ↓) · 화면을 벗어나면 닫기 ------------- */
+  {
+    // 내 말이 여러 번 섞인 대화를 만들어 놓고 위/아래로 건너뛴다
+    const JUMP = path.join(path.dirname(FIXTURE), 'jump.jsonl');
+    const rows = [];
+    for (let i = 1; i <= 12; i++) {
+      rows.push(JSON.stringify({ type: 'user', uuid: `j-u${i}`, timestamp: new Date().toISOString(),
+        message: { role: 'user', content: `내 질문 ${i}` } }));
+      rows.push(JSON.stringify({ type: 'assistant', uuid: `j-a${i}`, timestamp: new Date().toISOString(),
+        message: { role: 'assistant', content: [{ type: 'text', text: ('답 ' + i + ' ').repeat(60) }] } }));
+    }
+    fs.writeFileSync(JUMP, rows.join('\n') + '\n');
+    await js(`(() => { const l = activeLeaf();
+      l.transcriptByPane = { '%j': ${JSON.stringify(JUMP)} };
+      l.probe = { panes: [{ id: '%j', visible: true, cmd: 'claude' }] };
+      l.chat.refresh(); return true })()`);
+    await sleep(4000);
+
+    const jumpState = await js(`(() => { const r = activeLeaf().chat.el;
+      const j = r.querySelector('.ccv-jump');
+      return JSON.stringify({ 있음: Boolean(j) && !j.classList.contains('hidden'),
+        내메시지: r.querySelectorAll('.ccv-msg.ccv-user').length }) })()`);
+    const js0 = JSON.parse(jumpState || '{}');
+    ok('내 메시지로 건너뛰는 단추가 보인다', js0.있음 === true && js0.내메시지 >= 5, jumpState);
+
+    // 맨 아래에서 ↑ 를 누르면 바로 위의 내 메시지로
+    const up = await js(`(async () => { const r = activeLeaf().chat.el, log = r.querySelector('.ccv-log');
+      log.scrollTop = log.scrollHeight;
+      const before = log.scrollTop;
+      r.querySelectorAll('.ccv-jump-btn')[0].click();
+      await new Promise(f => setTimeout(f, 80));
+      const after = log.scrollTop;
+      r.querySelectorAll('.ccv-jump-btn')[0].click();
+      await new Promise(f => setTimeout(f, 80));
+      const again = log.scrollTop;
+      return JSON.stringify({ before, after, again }) })()`);
+    const u = JSON.parse(up || '{}');
+    ok('↑ 를 누르면 위쪽 내 메시지로 간다', u.after < u.before && u.again < u.after, up);
+
+    // 거기서 ↓ 를 누르면 다시 아래쪽 내 메시지로
+    const down = await js(`(async () => { const r = activeLeaf().chat.el, log = r.querySelector('.ccv-log');
+      const before = log.scrollTop;
+      r.querySelectorAll('.ccv-jump-btn')[1].click();
+      await new Promise(f => setTimeout(f, 80));
+      return JSON.stringify({ before, after: log.scrollTop }) })()`);
+    const dn = JSON.parse(down || '{}');
+    ok('↓ 를 누르면 아래쪽 내 메시지로 간다', dn.after > dn.before, down);
+
+    // 그 자리가 정말 "내 메시지" 인가
+    const landed = await js(`(() => { const r = activeLeaf().chat.el, log = r.querySelector('.ccv-log');
+      const base = log.getBoundingClientRect().top - log.scrollTop;
+      return [...r.querySelectorAll('.ccv-msg.ccv-user')]
+        .some((e) => Math.abs((e.getBoundingClientRect().top - base) - (log.scrollTop + 12)) < 4) })()`);
+    ok('멈춘 자리가 내 메시지다', landed === true, String(landed));
+  }
+
+  /* -------- 터미널이 Claude 를 벗어나면 (진짜 판정으로) 채팅이 닫힌다 -------- */
+  {
+    // 여기서는 흉내가 아니라 실제 paneShowsAgent 를 쓴다
+    await js('paneShowsAgent = window.__realShowsAgent; true');
+    await js(drawLines([RULE, '❯ ', RULE, '  ⏵⏵ auto mode on · ← for agents']));
+    await sleep(700);
+    await js(`(() => { if (!activeLeaf().chatOpen) toggleClaudeChat(activeLeaf()); return true })()`);
+    await sleep(1500);
+    ok('Claude 화면에서는 채팅이 열려 있다', (await js('activeLeaf().chatOpen')) === true);
+
+    // 터미널이 다른 화면(셸)으로 바뀌면 따라 나가야 한다
+    await js(drawLines(['$ ls -la', 'total 0', 'drwxr-xr-x  2 root root  4096 Dec 15 10:00 .']));
+    await sleep(2600);
+    const left = await js(`JSON.stringify({ chatOpen: activeLeaf().chatOpen,
+      터미널보임: !activeLeaf().el.querySelector('.pane-term').classList.contains('hidden') })`);
+    const lf = JSON.parse(left || '{}');
+    ok('Claude 를 벗어나면 채팅이 저절로 닫히고 터미널로 돌아온다',
+      lf.chatOpen === false && lf.터미널보임 === true, left);
+    // 뒷정리 — 다음 검사를 위해 다시 흉내로
+    await js('paneShowsAgent = () => true; true');
+    await js(`(() => { if (!activeLeaf().chatOpen) toggleClaudeChat(activeLeaf()); return true })()`);
+    await sleep(800);
+  }
 
   // 터미널로 돌아가기
   await js(`(() => { const r = activeLeaf().chat.el; [...r.querySelectorAll('.ccv-hbtn')].find(b => b.textContent === '터미널').click(); return true })()`);

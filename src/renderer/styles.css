@@ -4578,6 +4578,34 @@ html.ui-light .ccv-input { background: #fff; border-color: rgba(0, 0, 0, 0.08); 
 /* 파일을 끌어다 놓는 중 */
 .ccv.ccv-dragging .ccv-input { border-color: var(--ccv-accent); }
 
+/* 내 메시지로 건너뛰기 — 글칸 오른쪽에 붙은 작은 위/아래 단추 */
+.ccv-jump {
+  position: absolute;
+  right: 10px;
+  bottom: 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 2;
+}
+.ccv-jump.hidden { display: none; }
+.ccv-jump-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid var(--ccv-line);
+  background: var(--bg);
+  color: var(--ccv-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity 0.12s, color 0.12s, border-color 0.12s;
+}
+.ccv-jump-btn svg { width: 15px; height: 15px; }
+.ccv-jump-btn:hover { opacity: 1; color: var(--ccv-fg); border-color: var(--ccv-accent); }
+
 /* --------------------- 더 보기 · 새 글 알림 단추 ------------------------ */
 .ccv-more {
   display: block;

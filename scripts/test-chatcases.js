@@ -41,6 +41,9 @@ fs.writeFileSync(
     // 2) 슬래시 명령과 그 결과
     user('<command-name>/login</command-name>\n<command-message>login</command-message>\n<command-args></command-args>', 'c2'),
     user('<local-command-stdout>Login successful</local-command-stdout>', 'c3'),
+    // 2-1) 다른 세션(하위 에이전트)에서 넘어온 글 — 내가 쓴 말이 아니다
+    user('Another Claude session sent a message:\n<agent-message from="ac07670f43302ef80">\n' +
+      '[Subagent hand-back] 보고서입니다\n## 결과 요약\n여러 줄이 이어집니다\n</agent-message>', 'c3b'),
     // 3) 숨겨야 할 귀띔
     user('<system-reminder>이건 사람 말이 아니다</system-reminder>진짜 질문', 'c4'),
     // 4) 생각
@@ -141,6 +144,13 @@ app.whenReady().then(async () => {
   ok('슬래시 명령은 말풍선이 아니다',
     !(d.말풍선 || []).some((x) => x.includes('/login')), JSON.stringify(d.말풍선));
   ok('그 명령의 결과도 보인다', String(d.본문).includes('Login successful'));
+  ok('다른 세션에서 온 글은 내 말풍선이 아니다',
+    !(d.말풍선 || []).some((x) => /Subagent|agent-message|보고서/.test(x)) &&
+      (d.소식 || []).some((x) => /다른 세션에서 온 글/.test(x)),
+    JSON.stringify({ 말풍선: d.말풍선, 소식: d.소식 }).slice(0, 220));
+  ok('그 글도 눌러서 펼쳐 볼 수 있다',
+    (await js(`[...${R}.querySelectorAll('details.ccv-note')].some((d2) => { d2.open = true;
+      return (d2.querySelector('pre') || {}).textContent.includes('결과 요약'); })`)) === true);
   ok('숨겨야 할 귀띔은 빠진다', !String(d.본문).includes('이건 사람 말이 아니다') && String(d.본문).includes('진짜 질문'));
   ok('생각은 기본으로 감춘다', d.생각보임 === false);
   ok('하위 에이전트 속 대화는 섞이지 않는다', !String(d.본문).includes('하위 에이전트 속 혼잣말'));

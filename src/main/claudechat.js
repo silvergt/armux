@@ -213,6 +213,23 @@ function compact(line) {
       notes.push({ text: ('작업 알림' + (head ? ' · ' + head : '') + tail).trim() });
       return '';
     });
+    /*
+     * 다른 Claude 세션이나 하위 에이전트가 보낸 글. 사람이 쓴 말이 아니다.
+     *   Another Claude session sent a message:
+     *   <agent-message from="…">…</agent-message>
+     * 그대로 두면 "내가 보낸 메시지" 처럼 오른쪽 말풍선으로 떴다.
+     */
+    t = t.replace(/<agent-message([^>]*)>([\\s\\S]*?)<\\/agent-message>/g, (m, attrs, body) => {
+      const who = /from="([^"]*)"/.exec(attrs || '');
+      const first = (body || '').trim().split('\\n').find((x) => x.trim()) || '';
+      notes.push({
+        text: '다른 세션에서 온 글' + (who ? ' (' + who[1].slice(0, 20) + ')' : '') +
+          (first ? ' — ' + first.replace(/^\\[[^\\]]*\\]\\s*/, '').slice(0, 60) : ''),
+        body: (body || '').trim()
+      });
+      return '';
+    });
+    t = t.replace(/^\\s*Another Claude session sent a message:\\s*$/gm, '');
     t = t.replace(/<([a-z][a-z-]*(?:notification|hook))>([\\s\\S]*?)<\\/\\1>/g, (m, tag, body) => {
       notes.push({ text: tag.replace(/-/g, ' '), body: body.trim() });
       return '';

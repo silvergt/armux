@@ -82,6 +82,55 @@ window.ClaudeChat = (function () {
     empty.textContent = '대화를 불러오는 중…';
     log.appendChild(empty);
 
+    /* --------------------- 내 메시지로 건너뛰기 (↑ ↓) --------------------- */
+    /*
+     * 긴 대화에서 "내가 뭘 시켰더라" 를 찾아 올라가는 일이 잦다.
+     * ↑ 는 지금 자리 바로 위의 내 메시지로, ↓ 는 바로 아래의 내 메시지로 간다.
+     */
+    const jump = document.createElement('div');
+    jump.className = 'ccv-jump hidden';
+    const jumpUp = document.createElement('button');
+    jumpUp.className = 'ccv-jump-btn';
+    jumpUp.type = 'button';
+    jumpUp.title = '위쪽 내 메시지로';
+    jumpUp.setAttribute('aria-label', '위쪽 내 메시지로');
+    jumpUp.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>';
+    const jumpDown = document.createElement('button');
+    jumpDown.className = 'ccv-jump-btn';
+    jumpDown.type = 'button';
+    jumpDown.title = '아래쪽 내 메시지로';
+    jumpDown.setAttribute('aria-label', '아래쪽 내 메시지로');
+    jumpDown.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+    jump.append(jumpUp, jumpDown);
+
+    /** 내가 보낸 메시지들이 글칸 안에서 어느 높이에 있는가 */
+    function myMessageTops() {
+      const base = log.getBoundingClientRect().top - log.scrollTop;
+      return Array.from(log.querySelectorAll('.ccv-msg.ccv-user')).map(
+        (el) => el.getBoundingClientRect().top - base
+      );
+    }
+    function jumpTo(dir) {
+      const tops = myMessageTops();
+      if (!tops.length) return;
+      const here = log.scrollTop;
+      /*
+       * 지금 머물러 있는 메시지(바로 위 12px 자리)는 건너뛴다 —
+       * 그러지 않으면 ↓ 가 제자리에서 멈춘다.
+       */
+      const target =
+        dir < 0
+          ? tops.filter((y) => y < here - 8).pop()
+          : tops.find((y) => y > here + 24);
+      if (target === undefined) return;
+      log.scrollTop = Math.max(0, target - 12);
+      newBtn.classList.toggle('hidden', atBottom());
+    }
+    jumpUp.addEventListener('click', () => jumpTo(-1));
+    jumpDown.addEventListener('click', () => jumpTo(1));
+
     /* ------------------------------ 승인 버튼 ------------------------------ */
     const ask = document.createElement('div');
     ask.className = 'ccv-ask hidden';
@@ -184,7 +233,7 @@ window.ClaudeChat = (function () {
     foot.append(ta, stop, send);
 
     log.appendChild(work); // 대화의 맨 끝 (새 글이 오면 다시 끝으로 옮긴다)
-    root.append(head, log, newBtn, ask, foot);
+    root.append(head, log, newBtn, jump, ask, foot);
 
     /* ------------------------------- 상태 -------------------------------- */
     let file = null;
@@ -197,8 +246,12 @@ window.ClaudeChat = (function () {
     let pollEvery = POLL_FAST;
     const RESOLVE_EVERY = 20000; // 어느 대화를 보여 줄지 다시 확인하는 주기
     const RESOLVE_SOON = 5000; // 보여 줄 것이 없을 때는 더 자주 확인한다
-    const FIRST = 20; // 열 때 먼저 그리는 개수
-    const MORE = 30; // 위로 올릴 때 더 가져오는 개수
+    /*
+     * 한 번에 가져오는 개수. 적게 가져오면 위로 올릴 때마다 멈칫하고 또 눌러야 한다.
+     * 170개를 앞에 끼워 넣는 데 107ms 쯤 걸리므로(측정값), 이 정도는 넉넉하다.
+     */
+    const FIRST = 60; // 열 때 먼저 그리는 개수
+    const MORE = 200; // 위로 올릴 때 더 가져오는 개수
     let timer = null;
     let dead = false;
     let showThinking = false;
@@ -859,6 +912,7 @@ window.ClaudeChat = (function () {
        * 머리줄의 상태 글자는 대화 끝의 상태 줄이 화면 밖으로 밀렸을 때만 쓴다.
        * 둘 다 보이면 같은 말이 두 번 뜬다 (웹 Claude 에는 머리줄 표시가 없다).
        */
+      jump.classList.toggle('hidden', !log.querySelector('.ccv-msg.ccv-user'));
       if (waiting) setState('응답 대기 중', 'wait');
       else if (live && !workInView()) setState('작업 중…', 'busy');
       else setState('', '');
