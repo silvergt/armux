@@ -4026,6 +4026,10 @@ html.ui-light .ccv {
 }
 .ccv-hbtn:hover { color: var(--ccv-fg); border-color: var(--ccv-accent); }
 .ccv-hbtn.on { color: var(--ccv-fg); border-color: var(--ccv-accent); background: rgba(107, 155, 255, 0.12); }
+.ccv-hbtn.hidden { display: none; }
+/* 세션 끝내기 — 되돌릴 수 없는 단추라 눈에 띄게 (두 번 눌러야 끝난다) */
+.ccv-hbtn-danger:hover { color: var(--ccv-danger); border-color: var(--ccv-danger); }
+.ccv-hbtn-danger.on { color: var(--ccv-danger); border-color: var(--ccv-danger); background: transparent; }
 
 /* -------------------------------- 본문 --------------------------------- */
 .ccv-log {
@@ -4542,6 +4546,21 @@ details.ccv-note > pre {
 html.ui-light .ccv-input { background: #fff; border-color: rgba(0, 0, 0, 0.08); }
 .ccv-input::placeholder { color: var(--ccv-muted); }
 .ccv-input:focus { outline: none; border-color: var(--ccv-accent); }
+/* 알림 한 줄 — 보내지 못했을 때처럼 반드시 봐야 하는 말 (입력칸 바로 위) */
+.ccv-notice {
+  flex: none;
+  width: 100%;
+  max-width: var(--ccv-col);
+  margin: 0 auto;
+  padding: 6px var(--ccv-gutter) 0;
+  color: var(--ccv-danger);
+  font-family: var(--ccv-sans);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ccv-notice.hidden { display: none; }
+
 /* --------------------------- 슬래시 명령 목록 --------------------------- */
 .ccv-slash {
   flex: none;
@@ -4572,6 +4591,7 @@ html.ui-light .ccv-input { background: #fff; border-color: rgba(0, 0, 0, 0.08); 
  * armux 세션에서 claude 가 "이 도구를 써도 되느냐" 고 물을 때 뜨는 카드.
  * 답하기 전까지 세션이 멈춰 기다리므로 눈에 띄어야 한다.
  */
+/* 바깥(.ccv-askwrap)은 다른 말풍선과 같은 칸, 테두리는 안쪽 상자에만 */
 .ccv-askcard {
   border: 1px solid var(--ccv-accent);
   border-radius: 14px;
@@ -4580,7 +4600,13 @@ html.ui-light .ccv-input { background: #fff; border-color: rgba(0, 0, 0, 0.08); 
   font-family: var(--ccv-sans);
   font-size: 14px;
   line-height: 1.6;
+  min-width: 0;
 }
+/* 답이 끝난 카드 — 테두리와 표식을 가라앉힌다 (기다리는 카드만 눈에 띄게) */
+.ccv-askcard.ccv-askcard-settled { border-color: var(--ccv-line); }
+.ccv-askcard.ccv-askcard-settled .ccv-askcard-ico,
+.ccv-askcard.ccv-askcard-settled .ccv-askcard-t { color: var(--ccv-muted); }
+.ccv-askcard.ccv-askcard-settled .ccv-askcard-t { font-weight: 500; }
 .ccv-askcard.ccv-askcard-no { border-color: var(--ccv-line); }
 .ccv-askcard-head { display: flex; align-items: center; gap: 8px; }
 .ccv-askcard-ico { color: var(--ccv-accent); }
@@ -4600,7 +4626,9 @@ html.ui-light .ccv-input { background: #fff; border-color: rgba(0, 0, 0, 0.08); 
   margin: 6px 0 0;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--ccv-bg);
+  /* 도구 호출·결과 칸과 같은 모양 (--ccv-bg 라는 색은 없다 — 예전 오타였다) */
+  background: var(--ccv-card);
+  border: 1px solid var(--ccv-line);
   font-family: var(--ccv-mono);
   font-size: 12px;
   white-space: pre-wrap;
@@ -4624,6 +4652,8 @@ html.ui-light .ccv-input { background: #fff; border-color: rgba(0, 0, 0, 0.08); 
 .ccv-askcard-yes { border-color: var(--ccv-accent); color: var(--ccv-accent); }
 .ccv-askcard-done { margin-top: 8px; color: var(--ccv-muted); font-size: 13px; }
 .ccv-askcard-done.hidden { display: none; }
+/* 답을 못 보냈을 때 — 단추는 되살아나고 까닭은 눈에 띄게 */
+.ccv-askcard-done.ccv-askcard-bad { color: var(--ccv-danger); }
 
 /* 붙어 보기 모드(읽기 전용)의 아래줄 — 입력창 자리에 안내와 단추만 */
 .ccv-foot-read {
@@ -4689,6 +4719,7 @@ html.ui-light .ccv-readbtn { background: #fff; border-color: rgba(0, 0, 0, 0.08)
 .ccv-send:hover { filter: brightness(1.08); }
 .ccv-foot.ccv-off .ccv-input { opacity: 0.6; }
 .ccv-foot.ccv-off .ccv-send { opacity: 0.5; cursor: not-allowed; }
+.ccv-foot.ccv-off .ccv-readbtn { opacity: 0.5; cursor: not-allowed; }
 
 /* 파일을 끌어다 놓는 중 */
 .ccv.ccv-dragging .ccv-input { border-color: var(--ccv-accent); }

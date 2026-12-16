@@ -12,6 +12,15 @@
 
 const CUT = 4000; // 도구 입력·결과 한 덩어리 최대 글자
 
+/** 객체를 줄 맞춰 적는다 (한 줄짜리 JSON 은 읽기 어렵다) */
+function prettyJson(o) {
+  try {
+    return JSON.stringify(o, null, 1);
+  } catch (e) {
+    return String(o);
+  }
+}
+
 const cut = (s) => {
   s = typeof s === 'string' ? s : JSON.stringify(s);
   if (s == null) return '';
@@ -75,13 +84,16 @@ function compact(line) {
     const err = /error/i.test(String(d.subtype || '')) || d.is_error === true;
     const why = String(d.result || d.error || d.subtype || '').slice(0, 200);
     /*
-     * 이 턴에 든 토큰과(들어온 것 + 나간 것) 지금까지의 비용.
-     * 비용은 세션 누적값이라 그렇게 적어 준다 (턴마다의 값이 아니다).
+     * 이 턴에 든 토큰과 지금까지의 비용.
+     *
+     * 캐시에서 **읽어 온** 양(cache_read)은 세지 않는다 — 대화가 길어지면 그 값이
+     * 수만으로 불어나, 한 일이 작아도 "52.6k 토큰" 처럼 보여 뜻이 없어진다.
+     * 비용은 세션 누적값이라 화면에도 "누적" 이라고 적는다.
      */
     const u = d.usage || {};
     const tokens =
       Number(u.input_tokens || 0) + Number(u.output_tokens || 0) +
-      Number(u.cache_creation_input_tokens || 0) + Number(u.cache_read_input_tokens || 0);
+      Number(u.cache_creation_input_tokens || 0);
     return {
       uuid: d.uuid,
       role: 'meta',
@@ -129,6 +141,21 @@ function compact(line) {
      */
     if (d.event === 'ask') {
       const tool = String(d.tool || '');
+      const input = d.input || {};
+      const sum = toolSum(tool, input);
+      const why = String(d.description || '');
+      /*
+       * 넘기는 값을 접어 두는 칸은 **요약에 안 보인 것이 있을 때만** 만든다.
+       * Bash 처럼 명령 한 줄이 전부인 경우에는 같은 말이 두 번 적히기 때문이다.
+       */
+      const shown = `${sum} ${why}`;
+      const hasMore = Object.keys(input).some((k) => {
+        const v = input[k];
+        if (v == null) return false;
+        const text = typeof v === 'string' ? v : JSON.stringify(v);
+        if (text.length < 4) return false; // 아주 짧은 값은 굳이 또 펼쳐 보일 것이 없다
+        return !shown.includes(text.slice(0, 80));
+      });
       return {
         uuid: d.uuid,
         role: 'ask',
@@ -136,9 +163,10 @@ function compact(line) {
         ask: {
           id: String(d.request_id || ''),
           tool: toolLabel(tool),
-          sum: toolSum(tool, d.input || {}),
-          detail: cut(d.input || {}),
-          why: String(d.description || ''),
+          sum,
+          // 넘기는 값 통째로 — 요약에 없는 것이 있을 때만, 줄을 맞춰 적는다
+          detail: hasMore ? cut(prettyJson(input)) : '',
+          why,
           // "다음부터 묻지 않기" 에 쓸 규칙 제안 (claude 가 준 것을 그대로 돌려보낸다)
           suggestions: Array.isArray(d.suggestions) ? d.suggestions : []
         },

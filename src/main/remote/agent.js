@@ -95,6 +95,14 @@ function run(args) {
     '--output-format', 'stream-json',
     '--verbose',
     /*
+     * 사람이 보낸 글을 claude 가 그대로 되울려 주게 한다.
+     *
+     * 이 깃발이 없으면 stdout 에는 claude 의 답만 흐른다 — 기록(out.ndjson)에 내 말이
+     * 없으니, 채팅에는 **내가 보낸 말이 아예 안 보이고** 답만 불쑥 나타났다.
+     * 되울려 받은 줄에는 uuid·시각이 함께 오므로 순서도 그대로 맞는다.
+     */
+    '--replay-user-messages',
+    /*
      * 권한 질문을 우리가 받는다.
      *
      * 이 깃발이 없으면 claude 는 "물어볼 사람이 없다" 고 보고, 승인이 필요한 도구
@@ -258,9 +266,15 @@ function run(args) {
                 : null
             )
             : { behavior: 'deny', message: String(a.message || '사용자가 거절했습니다') };
+          /*
+           * 이미 지나간 질문에는 답을 보내지 않는다.
+           * (두 곳에서 같은 카드를 눌렀거나, 화면이 뒤처진 경우. 모르는 번호로
+           *  control_response 를 보내면 claude 쪽에서 쓸데없는 오류가 된다)
+           */
           const known = asked.has(a.request_id);
           asked.delete(a.request_id);
-          reply(a.request_id, res);
+          if (known) reply(a.request_id, res);
+          else log.write(`[answer] 지나간 질문입니다: ${a.request_id}\n`);
           append({
             type: 'armux',
             event: 'answered',

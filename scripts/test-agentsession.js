@@ -63,6 +63,11 @@ process.stdin.on('data', (c) => {
       continue;
     }
     const text = typeof (d.message || {}).content === 'string' ? d.message.content : '?';
+    // 진짜 claude 처럼(--replay-user-messages) 받은 말을 그대로 되울려 준다
+    if (typeof (d.message || {}).content === 'string') {
+      process.stdout.write(JSON.stringify({ type: 'user', isReplay: true,
+        message: { role: 'user', content: text } }) + '\\n');
+    }
     // "위험" 이 섞인 부탁에는 진짜 claude 처럼 권한을 묻는다
     if (text.includes('위험')) {
       asked += 1;
@@ -173,9 +178,17 @@ app.whenReady().then(async () => {
     await sleep(3000);
     const answered = await js(`(() => { const r = activeLeaf().chat.el;
       return { 글: r.textContent.includes('받았다: 채팅에서 보낸 글'),
+        내말: [...r.querySelectorAll('.ccv-msg.ccv-user')].map((e) => e.textContent).join(' | '),
         작업끝: r.querySelector('.ccv-work').classList.contains('ccv-done'),
         멈춤단추: !r.querySelector('.ccv-stopbtn').classList.contains('hidden') } })()`);
     ok('답이 채팅에 그려진다', answered.글, JSON.stringify(answered));
+    /*
+     * 내가 보낸 말도 내 말풍선으로 남아야 한다.
+     * claude 는 기본으로는 받은 글을 되울려 주지 않아, 예전에는 기록에 내 말이 없어서
+     * 채팅에 답만 불쑥 나타났다 (--replay-user-messages 로 고쳤다).
+     */
+    ok('내가 보낸 말도 내 말풍선으로 남는다',
+      String(answered.내말).includes('채팅에서 보낸 글'), JSON.stringify(answered.내말));
     ok('턴이 끝나면 스스로 "완료" 로 내려간다', answered.작업끝 && !answered.멈춤단추, JSON.stringify(answered));
 
     /* --------------------- 권한 승인 — 카드의 단추로 답한다 -------------------- */
@@ -261,6 +274,16 @@ app.whenReady().then(async () => {
     ok('골라 넣으면 입력창에 들어가고 목록은 닫힌다',
       pj.값 === '/model ' && pj.닫힘 === true, picked);
     await js(`(() => { activeLeaf().chat.el.querySelector('.ccv-input').value = ''; return true })()`);
+
+    /*
+     * 띄울 때 준 깃발 두 개는 흐름의 뿌리라 따로 못 박아 둔다.
+     *   --replay-user-messages  : 내 말이 기록에 남는다 (없으면 채팅에 답만 보인다)
+     *   --permission-prompt-tool: 권한 질문을 우리가 받는다 (없으면 말없이 거절된다)
+     */
+    const started0 = JSON.parse(String(fs.readFileSync(started.out, 'utf8')).split('\n')[0] || '{}');
+    const argv = (started0.argv || []).join(' ');
+    ok('내 말을 되울려 받게 띄운다', argv.includes('--replay-user-messages'), argv);
+    ok('권한 질문을 우리가 받게 띄운다', argv.includes('--permission-prompt-tool=stdio'), argv);
 
     // 첫 인사(initialize) 로 받은 슬래시 명령 목록이 남아 있다
     const rawOut = fs.existsSync(started.out) ? fs.readFileSync(started.out, 'utf8') : '';

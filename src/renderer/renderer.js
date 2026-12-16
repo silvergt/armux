@@ -3523,6 +3523,27 @@ function agentHhmm(ms) {
   return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+/*
+ * ✳ 메뉴에 올릴 줄들.
+ *
+ * 이 판에서 방금 보던 세션은 맨 위에 따로 둔다 — "터미널" 로 나갔다 돌아오는 일이
+ * 잦은데, 그때마다 남의 세션들 틈에서 제 것을 골라내야 하면 흐름이 끊긴다.
+ * (고르는 일만 하는 순수한 함수라 따로 검사할 수 있다)
+ */
+function agentMenuRows(lastId, live) {
+  const list = live || [];
+  const mine = lastId ? list.filter((x) => x.session === lastId) : [];
+  const others = list.filter((x) => !mine.includes(x));
+  const rows = [];
+  if (mine.length) rows.push({ kind: 'last', item: mine[0] }, { kind: 'gap' });
+  rows.push({ kind: 'new' });
+  if (others.length) {
+    rows.push({ kind: 'gap' });
+    for (const s of others) rows.push({ kind: 'open', item: s });
+  }
+  return rows;
+}
+
 /** 이 판에서 armux 세션을 고르거나 새로 띄운다 */
 async function openAgentSession(leaf, anchor) {
   if (!leaf || leaf.mode !== 'terminal' || leaf.status !== 'ready' || !leaf.sessionId) {
@@ -3549,11 +3570,17 @@ async function openAgentSession(leaf, anchor) {
     startAgentSession(leaf);
     return;
   }
-  const items = [['＋  새 Claude 세션', () => startAgentSession(leaf)]];
-  if (live.length) {
-    items.push(['-']);
-    for (const s of live) {
-      items.push([`✳  ${s.cwd || '~'} · ${agentHhmm(s.at || s.startedAt)}`, () => openAgentChat(leaf, s)]);
+  const items = [];
+  for (const row of agentMenuRows((leaf.lastAgent && leaf.lastAgent.session) || '', live)) {
+    if (row.kind === 'gap') items.push(['-']);
+    else if (row.kind === 'new') items.push(['＋  새 Claude 세션', () => startAgentSession(leaf)]);
+    else if (row.kind === 'last') {
+      items.push([`↩  방금 보던 세션 (${row.item.cwd || '~'})`, () => openAgentChat(leaf, row.item)]);
+    } else {
+      items.push([
+        `✳  ${row.item.cwd || '~'} · ${agentHhmm(row.item.at || row.item.startedAt)}`,
+        () => openAgentChat(leaf, row.item)
+      ]);
     }
   }
   el.statusLeft.textContent = '';
@@ -3598,6 +3625,20 @@ function openAgentChat(leaf, info) {
     // 권한 질문에 답한다 (채팅의 승인 카드 → 세션 → claude 의 control_response)
     answer: (ask) => api.claudechat.agentAnswer(leaf.sessionId, leaf.agent.session, ask),
     write: () => {}, // 키를 흉내 내 넣지 않는다
+    /*
+     * 이 세션을 서버에서 끝낸다 ("터미널" 로 나가는 것과 다르다 — 그쪽은 계속 돈다).
+     * 대화 기록은 ~/.claude 에 그대로 남는다.
+     */
+    endSession: async () => {
+      const id = leaf.agent && leaf.agent.session;
+      if (!id) return { ok: false, error: '세션을 알 수 없습니다' };
+      const res = await api.claudechat.agentStop(leaf.sessionId, id);
+      if (res && res.ok) {
+        el.statusLeft.textContent = 'Claude 세션을 끝냈습니다.';
+        closeAgentChat(leaf);
+      }
+      return res;
+    },
     isReady: () => leaf.status === 'ready' && Boolean(leaf.sessionId),
     attachFiles: (paths) => uploadForChat(leaf, paths),
     attachClipboardImage: () => clipboardImageForChat(leaf),
@@ -3626,6 +3667,8 @@ function closeAgentChat(leaf) {
     leaf.chat.el.remove();
     leaf.chat = null;
   }
+  // 방금 보던 세션은 기억해 둔다 (다시 열 때 맨 위에 올려 준다)
+  if (leaf.agent) leaf.lastAgent = leaf.agent;
   leaf.agent = null;
   const host = leaf.el.querySelector('.pane-term');
   if (host) host.classList.remove('hidden');

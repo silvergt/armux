@@ -765,7 +765,8 @@ app.whenReady().then(async () => {
     window.__agentChat = window.ClaudeChat.create({
       sessionId: () => activeLeaf().sessionId,
       fixedFile: () => ${JSON.stringify(FIXTURE)},
-      send: (t) => { window.__msgs.push(t); },
+      send: (t) => { window.__msgs.push(t);
+        return window.__sendFail ? { ok: false, error: '연결 끊김' } : { ok: true }; },
       interrupt: () => { window.__stopped++; },
       write: (t) => { window.__keys.push(t); },
       isReady: () => true,
@@ -773,6 +774,7 @@ app.whenReady().then(async () => {
       attachFiles: (paths) => { window.__uploaded = paths;
         return Promise.resolve(paths.map((x) => '/root/.armux/dropped/' + x.split('/').pop())); },
       attachClipboardImage: () => Promise.resolve({ hasImage: true, paths: ['/root/.armux/dropped/armux-paste-1.png'] }),
+      endSession: () => { window.__ended = (window.__ended || 0) + 1; return { ok: true }; },
       onBackToTerminal: () => { window.__leftAgent = true; }
     });
     document.body.appendChild(window.__agentChat.el);
@@ -856,7 +858,225 @@ app.whenReady().then(async () => {
     return true })()`);
   await sleep(400);
   ok('읽기 전용에는 파일을 올리지 않는다', (await js(`window.__uploaded === null`)) === true);
+  // 보내다 실패하면 쓰던 글을 돌려주고 까닭을 적는다 (조용히 사라지지 않게)
+  await js(`(() => { window.__sendFail = true; window.__msgs = []; const ta = ${agTa};
+    ta.value = '못 갈 글'; window.__agentChat.el.querySelector('.ccv-send').click(); return true })()`);
+  await sleep(600);
+  const failSend = await js(`(() => { const r = window.__agentChat.el; const n = r.querySelector('.ccv-notice');
+    return JSON.stringify({
+      값: r.querySelector('.ccv-input').value,
+      알림: n.textContent, 알림보임: !n.classList.contains('hidden') }) })()`);
+  const fs2 = JSON.parse(failSend || '{}');
+  ok('못 보낸 글은 입력창에 돌아온다', fs2.값 === '못 갈 글', failSend);
+  ok('왜 못 보냈는지 입력칸 위에 남긴다',
+    fs2.알림보임 === true && String(fs2.알림).includes('연결 끊김'), failSend);
+  // 다시 치기 시작하면 지난 알림은 치운다 (머리줄 상태와 달리 저절로 사라지지 않는다)
+  await js(`(() => { const ta = ${agTa}; ta.value = '다시 쓰는 중'; ta.dispatchEvent(new Event('input')); return true })()`);
+  await sleep(200);
+  ok('다시 쓰기 시작하면 알림이 사라진다',
+    (await js(`window.__agentChat.el.querySelector('.ccv-notice').classList.contains('hidden')`)) === true);
+  await js(`(() => { window.__sendFail = false; ${agTa}.value = ''; return true })()`);
+
+  // 입력창의 Ctrl+A(전체 선택)는 터미널로 새지 않는다 (세션 화면에는 넘길 터미널이 없다)
+  await js(`(() => { window.__keys = []; const ta = ${agTa}; ta.focus();
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', ctrlKey: true, bubbles: true, cancelable: true }));
+    return true })()`);
+  await sleep(200);
+  ok('세션 화면에서는 Ctrl+<글자> 를 가로채지 않는다', (await js(`window.__keys.length`)) === 0);
+
+  // 머리줄의 "세션 끝내기" — 실수로 끊지 않도록 두 번 눌러야 한다
+  await js(`(() => { window.__ended = 0; const b = [...window.__agentChat.el.querySelectorAll('.ccv-hbtn')]
+    .find((x) => x.textContent.includes('세션 끝내기')); b.click(); return true })()`);
+  await sleep(200);
+  const arm = await js(`(() => { const b = [...window.__agentChat.el.querySelectorAll('.ccv-hbtn')]
+    .find((x) => x.textContent.includes('끝')); return JSON.stringify({ 글: b.textContent, 끝남: window.__ended }) })()`);
+  const ar = JSON.parse(arm || '{}');
+  ok('한 번 누르면 "정말 끝낼까요?" 로 물어본다', String(ar.글).includes('정말') && ar.끝남 === 0, arm);
+  await js(`(() => { const b = [...window.__agentChat.el.querySelectorAll('.ccv-hbtn')]
+    .find((x) => x.textContent.includes('정말')); b.click(); return true })()`);
+  await sleep(300);
+  ok('두 번째 누름에 세션이 끝난다', (await js(`window.__ended`)) === 1);
+
   await js(`(() => { window.__agentChat.dispose(); window.__agentChat.el.remove(); return true })()`);
+  await sleep(200);
+
+  /* ------------------- 승인 카드 (기록 → 카드 → 답 → 닫힘) ------------------- */
+  /*
+   * armux 세션이 claude 의 권한 질문을 기록에 남기면(armux/ask), 채팅은 그 자리에
+   * 카드를 띄우고 단추로 답한다. 답이 서버까지 못 가면(세션이 죽었거나 끊겼으면)
+   * 단추를 되살려야 한다 — claude 는 아직 기다리고 있기 때문이다.
+   */
+  const ASK = path.join(path.dirname(FIXTURE), 'ask.ndjson');
+  const now = () => new Date().toISOString();
+  const askRows = [
+    { type: 'armux', event: 'started', uuid: 'k-1', timestamp: now(), session: 'sess', cwd: '/tmp' },
+    { type: 'armux', event: 'ready', uuid: 'k-2', timestamp: now(), commands: ['model', 'clear'] },
+    { type: 'user', uuid: 'k-3', timestamp: now(), message: { role: 'user', content: '임시 파일 좀 치워 줘' } },
+    { type: 'assistant', uuid: 'k-4', timestamp: now(), message: { role: 'assistant', model: 'claude-opus-5',
+      content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'rm -rf /tmp/armux-x', description: '임시 파일 치우기' } }] } },
+    { type: 'armux', event: 'ask', uuid: 'k-5', timestamp: now(), request_id: 'rq-1', tool: 'Bash', display: 'Bash',
+      description: '임시 파일 치우기', input: { command: 'rm -rf /tmp/armux-x', description: '임시 파일 치우기' },
+      tool_use_id: 't1',
+      suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'localSettings',
+        rules: [{ toolName: 'Bash', ruleContent: 'rm -rf /tmp/armux-x' }] }] }
+  ];
+  fs.writeFileSync(ASK, askRows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+  await js(`(() => {
+    window.__answers = [];
+    window.__answerFail = true;
+    window.__askChat = window.ClaudeChat.create({
+      sessionId: () => activeLeaf().sessionId,
+      fixedFile: () => ${JSON.stringify(ASK)},
+      send: () => ({ ok: true }),
+      interrupt: () => {},
+      answer: (a) => { window.__answers.push(a);
+        return window.__answerFail ? { ok: false, error: '세션이 없습니다' } : { ok: true }; },
+      write: () => {},
+      isReady: () => true,
+      onBackToTerminal: () => {}
+    });
+    document.body.appendChild(window.__askChat.el);
+    return true })()`);
+  // 카드가 뜰 때까지 기다린다 (기록 읽기는 한두 틱 걸린다)
+  for (let i = 0; i < 20; i++) {
+    if (await js(`Boolean(window.__askChat.el.querySelector('.ccv-askwrap'))`)) break;
+    await sleep(400);
+  }
+  await sleep(300);
+
+  const cardView = await js(`(() => { const r = window.__askChat.el;
+    const wrap = r.querySelector('.ccv-askwrap'); if (!wrap) return JSON.stringify({ none: true });
+    const box = wrap.querySelector('.ccv-askcard');
+    const log = r.querySelector('.ccv-log');
+    return JSON.stringify({
+      말풍선칸: wrap.classList.contains('ccv-msg'),
+      제목: wrap.querySelector('.ccv-askcard-t').textContent,
+      요약: wrap.querySelector('.ccv-askcard-sum').textContent,
+      단추: [...wrap.querySelectorAll('.ccv-askcard-btn')].map((b) => b.textContent),
+      자세히: Boolean(wrap.querySelector('.ccv-askcard-more')),
+      넘침: box.getBoundingClientRect().width > log.clientWidth - 8,
+      가로밀림: log.scrollWidth > log.clientWidth + 1,
+      상태: r.querySelector('.ccv-state').textContent }) })()`);
+  const cv = JSON.parse(cardView || '{}');
+  ok('기록의 권한 질문이 승인 카드로 그려진다',
+    cv.제목 && String(cv.제목).includes('Bash') && String(cv.요약).includes('rm -rf'), cardView);
+  ok('카드도 다른 말풍선과 같은 칸 안에 들어간다 (테두리가 판 밖으로 나가지 않는다)',
+    cv.말풍선칸 === true && cv.넘침 === false && cv.가로밀림 === false, cardView);
+  // 요약에 이미 다 보인 것(Bash 의 명령 한 줄)은 같은 말을 또 접어 두지 않는다
+  ok('요약에 다 보인 질문에는 "자세히" 를 붙이지 않는다', cv.자세히 === false, cardView);
+  ok('답하기 전에는 "승인을 기다립니다"', String(cv.상태).includes('승인'), cardView);
+
+  // 답이 서버까지 못 가면 단추가 되살아나야 한다 (claude 는 아직 기다리는 중)
+  await js(`(() => { const w = window.__askChat.el.querySelector('.ccv-askwrap');
+    [...w.querySelectorAll('.ccv-askcard-btn')][0].click(); return true })()`);
+  await sleep(600);
+  const failAns = await js(`(() => { const w = window.__askChat.el.querySelector('.ccv-askwrap');
+    return JSON.stringify({ 단추보임: !w.querySelector('.ccv-askcard-btns').classList.contains('hidden'),
+      알림: w.querySelector('.ccv-askcard-done').textContent,
+      상태: window.__askChat.el.querySelector('.ccv-state').textContent }) })()`);
+  const fa = JSON.parse(failAns || '{}');
+  ok('답을 못 보내면 단추가 되살아난다', fa.단추보임 === true, failAns);
+  ok('왜 못 보냈는지 카드에 적는다', String(fa.알림).includes('보내지 못했'), failAns);
+  ok('아직 답하지 않았으므로 "승인을 기다립니다" 가 그대로다', String(fa.상태).includes('승인'), failAns);
+
+  // 다시 누르면(이번엔 길이 열렸다) 허락이 가고 카드가 닫힌다
+  await js(`(() => { window.__answerFail = false; const w = window.__askChat.el.querySelector('.ccv-askwrap');
+    [...w.querySelectorAll('.ccv-askcard-btn')][1].click(); return true })()`); // "예, 다음부터 묻지 않기"
+  await sleep(700);
+  const okAns = await js(`(() => { const w = window.__askChat.el.querySelector('.ccv-askwrap');
+    return JSON.stringify({ 단추숨김: w.querySelector('.ccv-askcard-btns').classList.contains('hidden'),
+      알림: w.querySelector('.ccv-askcard-done').textContent,
+      상태: window.__askChat.el.querySelector('.ccv-state').textContent,
+      보낸답: window.__answers }) })()`);
+  const oa = JSON.parse(okAns || '{}');
+  ok('허락하면 카드가 닫히고 결과만 남는다',
+    oa.단추숨김 === true && String(oa.알림).includes('허락함'), okAns);
+  ok('"다음부터" 는 claude 가 준 규칙 제안을 그대로 돌려보낸다',
+    (oa.보낸답 || []).length === 2 && oa.보낸답[1].always === true &&
+      (oa.보낸답[1].suggestions || []).length === 1, JSON.stringify(oa.보낸답));
+  ok('답하고 나면 "승인 대기" 가 사라진다', !String(oa.상태).includes('승인'), okAns);
+
+  // 다른 창에서 답한 경우 — 기록에 answered 가 붙으면 그 카드도 스스로 닫힌다
+  fs.appendFileSync(ASK, JSON.stringify({ type: 'armux', event: 'ask', uuid: 'k-6', timestamp: now(),
+    request_id: 'rq-2', tool: 'Write', display: 'Write',
+    input: { file_path: '/tmp/armux-y', content: '첫 줄입니다\n둘째 줄도 있습니다\n'.repeat(3) },
+    suggestions: [] }) + '\n');
+  for (let i = 0; i < 20; i++) {
+    if ((await js(`window.__askChat.el.querySelectorAll('.ccv-askwrap').length`)) === 2) break;
+    await sleep(400);
+  }
+  const two = await js(`window.__askChat.el.querySelectorAll('.ccv-askwrap').length`);
+  ok('질문이 또 오면 카드도 또 뜬다', two === 2, String(two));
+  // 글 내용처럼 요약에 안 보이는 것이 있으면 접어서 보여 준다
+  const deep = await js(`(() => { const w = [...window.__askChat.el.querySelectorAll('.ccv-askwrap')].pop();
+    const m = w.querySelector('.ccv-askcard-more');
+    return JSON.stringify({ 자세히: Boolean(m), 안쪽: m ? m.querySelector('pre').textContent.slice(0, 40) : '' }) })()`);
+  const dp = JSON.parse(deep || '{}');
+  ok('요약에 없는 값(글 내용 등)은 접어서 보여 준다',
+    dp.자세히 === true && String(dp.안쪽).includes('file_path'), deep);
+  fs.appendFileSync(ASK, JSON.stringify({ type: 'armux', event: 'answered', uuid: 'k-7', timestamp: now(),
+    request_id: 'rq-2', behavior: 'deny' }) + '\n');
+  for (let i = 0; i < 20; i++) {
+    const t = await js(`(() => { const w = [...window.__askChat.el.querySelectorAll('.ccv-askwrap')].pop();
+      return w ? w.querySelector('.ccv-askcard-done').textContent : '' })()`);
+    if (String(t).includes('거절')) break;
+    await sleep(400);
+  }
+  const closed = await js(`(() => { const w = [...window.__askChat.el.querySelectorAll('.ccv-askwrap')].pop();
+    return JSON.stringify({ 알림: w.querySelector('.ccv-askcard-done').textContent,
+      단추숨김: w.querySelector('.ccv-askcard-btns').classList.contains('hidden'),
+      상태: window.__askChat.el.querySelector('.ccv-state').textContent }) })()`);
+  const cl = JSON.parse(closed || '{}');
+  ok('다른 곳에서 답하면 이쪽 카드도 저절로 닫힌다',
+    cl.단추숨김 === true && String(cl.알림).includes('거절'), closed);
+  ok('남은 질문이 없으면 "승인 대기" 도 사라진다', !String(cl.상태).includes('승인'), closed);
+
+  // 턴이 끝나면 토큰과 누적 비용을 적는다 (캐시에서 읽어 온 양은 세지 않는다)
+  fs.appendFileSync(ASK, JSON.stringify({ type: 'result', uuid: 'k-8', timestamp: now(), subtype: 'success',
+    stop_reason: 'end_turn', total_cost_usd: 0.0283,
+    usage: { input_tokens: 120, output_tokens: 900, cache_creation_input_tokens: 1000, cache_read_input_tokens: 90000 } }) + '\n');
+  for (let i = 0; i < 20; i++) {
+    const t = await js(`window.__askChat.el.querySelector('.ccv-work-text').textContent`);
+    if (String(t).includes('완료')) break;
+    await sleep(400);
+  }
+  const fin = await js(`window.__askChat.el.querySelector('.ccv-work-text').textContent`);
+  ok('끝난 턴에 토큰과 누적 비용을 적는다 (캐시에서 읽어 온 양은 빼고)',
+    String(fin).includes('2k 토큰') && String(fin).includes('누적 $0.028'), JSON.stringify(fin));
+
+  await js(`(() => { window.__askChat.dispose(); window.__askChat.el.remove(); return true })()`);
+
+  /* ------------------ 갓 띄운 세션은 빈 화면이 아니라 안내를 --------------- */
+  /*
+   * 새 세션의 기록에는 "시작했다 · 준비됐다" 같은 소식 줄만 있다. 그릴 것이 없다고
+   * 안내까지 지워 버리면 아무것도 없는 판이 뜬다 (무엇을 해야 할지 알 수 없다).
+   */
+  const FRESH = path.join(path.dirname(FIXTURE), 'fresh.ndjson');
+  fs.writeFileSync(FRESH, [
+    JSON.stringify({ type: 'armux', event: 'started', uuid: 'f-1', timestamp: now(), session: 's', cwd: '/tmp' }),
+    JSON.stringify({ type: 'armux', event: 'ready', uuid: 'f-2', timestamp: now(), commands: ['model'] })
+  ].join('\n') + '\n');
+  await js(`(() => { window.__freshChat = window.ClaudeChat.create({
+      sessionId: () => activeLeaf().sessionId,
+      fixedFile: () => ${JSON.stringify(FRESH)},
+      send: () => ({ ok: true }), write: () => {}, isReady: () => true,
+      onBackToTerminal: () => {} });
+    document.body.appendChild(window.__freshChat.el); return true })()`);
+  for (let i = 0; i < 20; i++) {
+    const t = await js(`(() => { const e = window.__freshChat.el.querySelector('.ccv-empty');
+      return e ? e.textContent : '' })()`);
+    if (String(t).includes('새 Claude 세션')) break;
+    await sleep(400);
+  }
+  const fresh = await js(`(() => { const r = window.__freshChat.el;
+    const e = r.querySelector('.ccv-empty');
+    return JSON.stringify({ 안내: e ? e.textContent : '(없음)', 보임: Boolean(e && e.offsetParent !== null) }) })()`);
+  const fr = JSON.parse(fresh || '{}');
+  ok('갓 띄운 세션에는 무엇부터 할지 안내가 뜬다',
+    String(fr.안내).includes('새 Claude 세션') && fr.보임 === true, fresh);
+  await js(`(() => { window.__freshChat.dispose(); window.__freshChat.el.remove(); return true })()`);
+
   await sleep(200);
 
   // 터미널이 Claude 화면을 벗어나면 채팅도 따라 나간다 (Ctrl+B s 로 tmux 메뉴 등)
@@ -974,6 +1194,48 @@ app.whenReady().then(async () => {
   ok('"터미널" 버튼으로 돌아간다',
     (await js(`(() => { const l = activeLeaf(); return l.chat.el.classList.contains('hidden') && !l.el.querySelector('.pane-term').classList.contains('hidden') })()`)) === true);
   ok('돌아가면 버튼 글자가 "채팅" 으로 바뀐다', (await js(`activeLeaf()._chatBtn.textContent.includes('채팅')`)) === true);
+
+  /* ------------------ ✳ 세션 목록의 차례 ------------------ */
+  /*
+   * "터미널" 로 나갔다 다시 들어오는 일이 잦다. 그때 남의 세션들 틈에서 제 것을
+   * 골라내야 하면 흐름이 끊기므로, 방금 보던 세션을 맨 위에 따로 둔다.
+   */
+  const rows = await js(`JSON.stringify(agentMenuRows('B', [
+    { session: 'A', cwd: '/root/a', at: 2 },
+    { session: 'B', cwd: '/root/b', at: 1 },
+    { session: 'C', cwd: '/root/c', at: 0 }
+  ]).map((r) => r.kind + (r.item ? ':' + r.item.session : '')))`);
+  ok('방금 보던 세션이 맨 위, 그다음이 새 세션, 나머지는 아래',
+    JSON.parse(rows || '[]').join(' ') === 'last:B gap new gap open:A open:C', rows);
+  const rows2 = await js(`JSON.stringify(agentMenuRows('', [{ session: 'A', cwd: '/a', at: 1 }])
+    .map((r) => r.kind + (r.item ? ':' + r.item.session : '')))`);
+  ok('방금 보던 것이 없으면 새 세션이 맨 위',
+    JSON.parse(rows2 || '[]').join(' ') === 'new gap open:A', rows2);
+
+  /* ------------- 머리줄 Claude 단추 — 판의 형편에 따라 세 모습 ------------- */
+  /*
+   * claude 가 도는 판이면 "채팅"(읽기 전용), 보는 중이면 "터미널",
+   * 아무것도 없으면 "Claude" 로 armux 세션을 새로 띄운다 — 이쪽이 기본 길이다.
+   */
+  await js(`(() => { const l = activeLeaf();
+    if (l.chatOpen) toggleClaudeChat(l);
+    l.hooksActive = false; l.hookByPane = {}; l.transcriptByPane = {};
+    l.probe = { panes: [{ id: '%1', visible: true, cmd: 'bash' }] };
+    paneShowsAgent = () => false;
+    render(); return true })()`);
+  await sleep(600);
+  const btn3 = await js(`(() => { const b = activeLeaf()._chatBtn;
+    return JSON.stringify({ 보임: !b.classList.contains('hidden'), 글: b.textContent, 설명: b.title }) })()`);
+  const b3 = JSON.parse(btn3 || '{}');
+  ok('claude 가 없는 판에서는 단추가 "Claude" 가 된다',
+    b3.보임 === true && String(b3.글).includes('Claude') && String(b3.설명).includes('세션'), btn3);
+  await js(`(() => { window.__openedSession = 0; window.__realOpenAgent = openAgentSession;
+    openAgentSession = () => { window.__openedSession += 1; };
+    activeLeaf()._chatBtn.click(); return true })()`);
+  await sleep(300);
+  ok('그 단추는 터미널을 읽는 쪽이 아니라 armux 세션을 띄운다',
+    (await js(`window.__openedSession`)) === 1 && (await js(`activeLeaf().chatOpen !== true`)) === true);
+  await js(`(() => { openAgentSession = window.__realOpenAgent; return true })()`);
 
   console.log(`\n${bad === 0 ? '모두 통과' : bad + ' 건 실패'}`);
   setTimeout(() => app.exit(bad ? 1 : 0), 200);

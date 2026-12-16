@@ -79,6 +79,20 @@ fs.writeFileSync(
     user([result('t10', '권한이 없습니다: /etc/hosts', true)], 'c26'),
     // 8) 어시스턴트 글 (마크다운)
     asst([{ type: 'text', text: '## 정리\n\n- 고쳤습니다\n- `claudechat.js` 를 손봤습니다\n\n| 항목 | 값 |\n|---|---|\n| 검사 | 통과 |' }], 'c27'),
+    // 8-1) 권한 질문 — 답한 것과 아직 기다리는 것
+    line({ type: 'armux', event: 'ready', uuid: 'c27a', commands: ['model', 'clear', 'resume'] }),
+    asst([tool('t11', 'Bash', { command: 'rm -rf node_modules && npm ci', description: '의존성 다시 깔기' })], 'c27b'),
+    line({ type: 'armux', event: 'ask', uuid: 'c27c', request_id: 'rq-a', tool: 'Bash', display: 'Bash',
+      description: '의존성 다시 깔기',
+      input: { command: 'rm -rf node_modules && npm ci', description: '의존성 다시 깔기' },
+      tool_use_id: 't11',
+      suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'localSettings',
+        rules: [{ toolName: 'Bash', ruleContent: 'rm -rf node_modules' }] }] }),
+    line({ type: 'armux', event: 'answered', uuid: 'c27d', request_id: 'rq-a', behavior: 'allow', always: true }),
+    user([result('t11', 'added 420 packages')], 'c27e'),
+    line({ type: 'armux', event: 'ask', uuid: 'c27f', request_id: 'rq-b', tool: 'Write', display: 'Write',
+      input: { file_path: '/root/armux/src/renderer/claudechat.js', content: '// 아주 긴 내용이 이어집니다\n'.repeat(6) },
+      tool_use_id: 't12', suggestions: [] }),
     // 9) 스트림에만 있는 줄들
     line({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1796989800, rateLimitType: 'five_hour' } }),
     line({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Bash' } }),
@@ -103,7 +117,8 @@ app.whenReady().then(async () => {
     window.__chat = window.ClaudeChat.create({
       sessionId: () => activeLeaf().sessionId,
       fixedFile: () => ${JSON.stringify(FIX)},
-      send: () => {}, write: () => {}, isReady: () => true,
+      send: () => ({ ok: true }), write: () => {}, isReady: () => true,
+      answer: () => ({ ok: true }),
       onBackToTerminal: () => {}
     });
     const body = activeLeaf().el.querySelector('.pane-body');
@@ -178,6 +193,26 @@ app.whenReady().then(async () => {
     (await js(`${R}.querySelectorAll('.ccv-md table.md-table').length`)) >= 1 &&
       (await js(`${R}.querySelectorAll('.ccv-md ul li').length`)) >= 2);
 
+  /* ------------------------- 권한 승인 카드 사례 ------------------------- */
+  const cards = await js(`(() => { const r = ${R};
+    const list = [...r.querySelectorAll('.ccv-askwrap')].map((w) => ({
+      제목: (w.querySelector('.ccv-askcard-t') || {}).textContent || '',
+      요약: (w.querySelector('.ccv-askcard-sum') || {}).textContent || '',
+      단추: [...w.querySelectorAll('.ccv-askcard-btn')].map((b) => b.textContent),
+      끝남: (w.querySelector('.ccv-askcard-done') || {}).textContent || '',
+      단추숨김: (w.querySelector('.ccv-askcard-btns') || { classList: { contains: () => true } })
+        .classList.contains('hidden')
+    }));
+    return JSON.stringify(list) })()`);
+  const cs = JSON.parse(cards || '[]');
+  ok('권한 질문이 승인 카드로 그려진다', cs.length === 2, cards);
+  ok('이미 답한 질문은 결과만 남는다',
+    Boolean(cs[0]) && cs[0].단추숨김 === true && /허락함/.test(cs[0].끝남), cards);
+  ok('아직 기다리는 질문은 단추가 살아 있다',
+    Boolean(cs[1]) && cs[1].단추숨김 === false && cs[1].단추.length >= 2, cards);
+  ok('규칙 제안이 없으면 "다음부터" 단추도 없다',
+    Boolean(cs[1]) && !cs[1].단추.some((b) => /다음부터/.test(b)), JSON.stringify(cs[1] && cs[1].단추));
+
   // 작업 중 · 완료 · 중단 — 스트림 쪽 상태
   const states = await js(`(() => { const r = ${R};
     return JSON.stringify({ 끝남: r.querySelector('.ccv-work').classList.contains('hidden') ||
@@ -210,6 +245,11 @@ app.whenReady().then(async () => {
     await shot('cases-top.png', 0);
     await shot('cases-mid.png', 700);
     await shot('cases-bottom.png', 99999);
+    // 밝은 모드도 한 장 (색을 토큰으로만 쓰는지 눈으로 확인하려고)
+    await js(`(() => { window.armuxLight.apply(true); return true })()`);
+    await sleep(600);
+    await shot('cases-light.png', 99999);
+    await js(`(() => { window.armuxLight.apply(false); return true })()`);
   }
 
   console.log(bad ? `${bad} 건 실패` : '모두 통과');

@@ -193,6 +193,21 @@ async function interrupt(sessionId, id) {
   return write(sessionId, id, '__armux_stop__');
 }
 
+/*
+ * 소켓 쪽에서 돌아오는 까닭은 errno 그대로다(ENOENT · ECONNREFUSED …).
+ * 그대로 화면에 적으면 무슨 말인지 알 수 없으므로 사람 말로 바꿔 준다.
+ */
+function why(res) {
+  const code = String((res && (res.error || res.code)) || '');
+  if (/ENOENT|ECONNREFUSED|EACCES|EPIPE/.test(code)) {
+    return '세션이 돌고 있지 않습니다 (끝났거나 서버가 다시 켜졌습니다)';
+  }
+  if (code === 'no-node') return '이 서버에서 node 를 찾지 못했습니다';
+  if (code === 'exec') return '서버에 명령을 보내지 못했습니다 (연결을 확인해 주세요)';
+  if (code === 'no-output' || code === 'parse') return '서버가 알 수 없는 답을 돌려줬습니다';
+  return code || '알 수 없는 이유';
+}
+
 async function write(sessionId, id, line) {
   const body = `
 ${PATHS}
@@ -210,7 +225,9 @@ conn.on('error', (e) => {
   process.exit(0);
 });
 `;
-  return runScript(sessionId, body, { id, b64: Buffer.from(line, 'utf8').toString('base64') }, 12000);
+  const res = await runScript(sessionId, body, { id, b64: Buffer.from(line, 'utf8').toString('base64') }, 12000);
+  if (res && res.ok === true) return res;
+  return { ok: false, error: why(res) };
 }
 
 /** 세션을 끝낸다 (그 tmux 세션만 이름으로 정확히 끈다) */
