@@ -3406,6 +3406,52 @@ function paneShowsAgent(leaf) {
 }
 
 /*
+ * 채팅에서 쓴 글을 그 판에서 도는 Claude 에게 보낸다 (붙어 보기 모드).
+ *
+ * 규칙은 하나다 — **화면에서 읽은 글은 보낼 글로 쓰지 않는다.**
+ *   입력칸 비우기(Ctrl+U) → 쓴 글 통째로 → Enter
+ * 예전에는 터미널 화면에서 읽은 글과 견주어 "모자란 만큼만" 쳐 넣었다. 화면은 글이
+ * 아니라 그림이라(접히고 잘린다) 우리가 읽은 글이 실제와 달랐고, 그래서 잘린 글이
+ * 전송되거나 같은 말이 두 번 올라갔다. 이제 우리가 가진 글만 보낸다.
+ *
+ * 그리고 "지금 보내면 안 되는 때" 에는 아예 보내지 않고 까닭을 돌려준다.
+ *   - 연결이 끊겼을 때
+ *   - 지금 화면이 Claude 가 아닐 때 (tmux 창 고르기 · 다른 명령이 도는 중)
+ *   - 승인 질문이 떠 있을 때 (거기서 글을 치면 선택이 꼬인다 — 단추로 답해야 한다)
+ */
+function typeToPaneClaude(leaf, text) {
+  const body = String(text == null ? '' : text);
+  if (!body.trim()) return { ok: true };
+  if (!leaf || !leaf.sessionId || leaf.status !== 'ready') {
+    return { ok: false, error: '터미널 연결이 끊겼습니다' };
+  }
+  if (!paneShowsAgent(leaf)) {
+    return { ok: false, error: '지금 이 창 화면이 Claude 가 아닙니다' };
+  }
+  /*
+   * 선택지(1. Yes / 2. No …)가 떠 있으면 글 대신 단추로 답해야 한다.
+   *
+   * 판정은 **지금 화면**으로 한다. 훅이 알려 주는 "응답 대기" 는 다른 데서 이미 답했을
+   * 때 낡은 채로 남을 수 있어, 그것만 믿으면 멀쩡한데도 못 보내게 된다.
+   * 화면을 통 못 읽을 때(입력칸도 선택지도 안 보일 때)만 훅을 믿는다.
+   */
+  const box = agentInputBox(leaf);
+  const choices = agentChoices(leaf);
+  const boxChoice = Boolean(box && /^\s*[❯>]?\s*\d+[.)]\s+\S/m.test(box.text || ''));
+  const hookAlert = Object.values(leaf.hookByPane || {}).includes('alert') || Boolean(leaf.alert);
+  if (choices.length || boxChoice || (!box && hookAlert)) {
+    return { ok: false, error: '승인 질문이 떠 있습니다 — 위의 단추로 답해 주세요' };
+  }
+  /*
+   * 여러 줄은 붙여넣기로 감싼다. 그냥 보내면 줄마다 Enter 가 되어 토막 나서 전송된다.
+   * (\x15 = Ctrl+U 입력칸 비우기, \x1b[200~ … \x1b[201~ = 붙여넣기 묶음)
+   */
+  const keys = body.includes('\n') ? `\x1b[200~${body}\x1b[201~` : body;
+  api.ssh.write(leaf.sessionId, `\x15${keys}\r`);
+  return { ok: true };
+}
+
+/*
  * 머리줄의 Claude 단추는 판의 형편에 따라 세 모습이 된다.
  *
  *   term    — 채팅을 보고 있다 → 터미널로 돌아가기
@@ -3443,7 +3489,7 @@ function syncChatButton(leaf) {
   if (!mode) return;
   const look = {
     term: { ico: 'term', label: '터미널', title: '터미널 화면으로 (Claude 는 계속 돕니다)' },
-    chat: { ico: 'chat', label: '채팅', title: '이 판에서 도는 Claude 의 대화를 읽습니다 (읽기 전용)' },
+    chat: { ico: 'chat', label: '채팅', title: '이 판에서 도는 Claude 를 채팅 화면으로 보고, 글도 보냅니다' },
     session: { ico: 'chat', label: 'Claude', title: '채팅으로 새 Claude 세션을 시작합니다 (끊겨도 계속 돕니다)' }
   }[mode];
   const label = b.querySelector('.pt-label');
@@ -3496,10 +3542,18 @@ function toggleClaudeChat(leaf) {
       // 지금도 화면에 Claude 가 떠 있는가 (tmux 메뉴 등으로 벗어나면 채팅을 닫는다)
       isAgentScreen: () => paneShowsAgent(leaf),
       /*
-       * 붙어 보기 모드에는 입력창이 없다 (읽기 전용). 그래서 글·파일을 받는 길
-       * (send · attachFiles · draft) 을 아예 넘기지 않는다 — 터미널에 글을 쳐 넣는
-       * 일이 없으니, 잘린 글이 가거나 같은 말이 두 번 올라갈 수 없다.
+       * 채팅에서 쓴 글을 그 판의 Claude 에게 보낸다.
+       *
+       * 화면에서 읽은 글은 쓰지 않는다 — 입력칸을 비우고(Ctrl+U) 쓴 글을 통째로 넣고
+       * Enter 다. 보낼 수 없는 때(화면이 Claude 가 아니거나 승인 질문 중)는 보내지 않고
+       * 까닭을 돌려준다. 자세한 것은 typeToPaneClaude() 에 적었다.
        */
+      send: (text) => typeToPaneClaude(leaf, text),
+      tmuxKeys: true, // 이 아래에는 진짜 터미널이 있다 — Ctrl+B 같은 키는 그쪽으로
+      // 채팅 입력창에 붙여넣거나 끌어다 놓은 파일 → 서버로 올리고 경로를 적어 준다
+      attachFiles: (paths) => uploadForChat(leaf, paths),
+      attachClipboardImage: () => clipboardImageForChat(leaf),
+      pathForFile: (f) => api.util.pathForFile(f),
       paneKey: () => visiblePaneId(leaf),
       onBackToTerminal: () => toggleClaudeChat(leaf)
     });

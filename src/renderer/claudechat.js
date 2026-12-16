@@ -814,6 +814,28 @@ window.ClaudeChat = (function () {
         }
         if (!it.blocks.length) return;
       }
+      /*
+       * 방금 보낸 글이 기록에 올라왔다 — 잘려 들어가지 않았는지 본다.
+       * "올라온 글이 보낸 글의 앞토막" 일 때만 알린다. 그 꼴이 바로 예전의 잘림이고,
+       * 꼬리표가 붙거나 모양이 바뀐 경우(붙여넣기 묶음 등)는 앞토막이 될 수 없다.
+       */
+      if (it.role === 'user' && awaitingEcho) {
+        if (Date.now() - echoAt > 60000) awaitingEcho = null;
+        else {
+          const got = it.blocks
+            .filter((b) => b.t === 'text' || b.t === 'cmd')
+            .map((b) => String(b.text || '').trim())
+            .join(' ')
+            .trim();
+          if (got) {
+            const sent = String(awaitingEcho).trim();
+            if (sent.startsWith(got) && got.length < sent.length - 2) {
+              showNotice('보낸 글이 터미널에서 잘린 것 같습니다 — 아래 올라온 글을 확인해 주세요.');
+            }
+            awaitingEcho = null;
+          }
+        }
+      }
       // 생각만 있는 메시지는 "생각 보기" 를 켰을 때만 (안 그러면 빈 줄만 남는다)
       const onlyThinking = it.blocks.every((b) => b.t === 'thinking');  // 소식과 섞이는 일은 없다
       if (onlyThinking && !showThinking) {
@@ -988,6 +1010,14 @@ window.ClaudeChat = (function () {
     let resolvedAt = 0; // 마지막으로 "어느 대화인가" 를 서버에 물어본 시각
     let gone = false; // 이 판의 대화가 다른 세션으로 넘어갔는데 그 기록이 없는 상태
     let streamBusy = false; // armux 세션: 보낸 뒤 "끝남" 줄이 올 때까지 작업 중
+    /*
+     * 방금 보낸 글. 기록에 올라온 내 말과 견주어 **잘려 들어갔는지** 본다.
+     * (터미널에 키로 넣는 길은 아무리 조심해도 화면 쪽 사정에 휘둘릴 수 있다.
+     *  예전에는 잘린 채로 조용히 전송돼서, 사람이 다시 써 같은 말이 두 번 올라갔다.
+     *  이제 잘리면 그 자리에서 알려 준다)
+     */
+    let awaitingEcho = null;
+    let echoAt = 0;
     let notAgentSince = 0; // 화면에서 Claude 가 사라진 시각 (조금 기다렸다 터미널로 돌아간다)
     let sawAgent = false; // 이 채팅이 열린 뒤 Claude 화면을 한 번이라도 봤는가
 
@@ -1201,7 +1231,9 @@ window.ClaudeChat = (function () {
         send.disabled = !ready;
         ta.placeholder = !ready
           ? '연결이 끊겨 보낼 수 없습니다'
-          : '메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈 · / 로 명령)';
+          : opts.tmuxKeys
+            ? '메시지 입력 — 이 창의 Claude 에게 바로 들어갑니다 (Enter 전송)'
+            : '메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈 · / 로 명령)';
       } else {
         readNote.textContent = ready
           ? '읽기 전용 · 글은 터미널 화면에서 씁니다'
@@ -1209,8 +1241,11 @@ window.ClaudeChat = (function () {
         readBtn.disabled = !ready;
       }
       foot.classList.toggle('ccv-off', !ready);
-      // 키로 답하는 승인 줄은 붙어 보기 모드만 쓴다 (세션은 카드의 단추로 답한다)
-      syncAsk(waiting && !canType);
+      /*
+       * 키로 답하는 승인 줄은 **터미널이 아래에 있는 모드**(붙어 보기)만 쓴다.
+       * armux 세션은 그 자리에 승인 카드를 띄우고 단추로 답한다.
+       */
+      syncAsk(waiting && Boolean(opts.tmuxKeys));
       const live = syncWorking(busy); // 지금 정말 일하는 중인가 (상태줄까지 보고 판단한 값)
       stop.classList.toggle('hidden', !live); // 돌고 있을 때만 멈춤 단추
       /*
@@ -1336,7 +1371,14 @@ window.ClaudeChat = (function () {
       ta.style.height = '';
       slash.classList.add('hidden');
       showNotice('');
-      streamBusy = true;
+      /*
+       * "작업 중" 을 우리가 켜는 것은 armux 세션뿐이다. 그쪽은 턴이 끝나면 끝남 줄이
+       * 와서 저절로 꺼진다. 붙어 보기 쪽은 훅·화면이 알려 주므로(opts.isBusy) 우리가
+       * 켜면 끌 사람이 없어 스피너가 영영 돈다.
+       */
+      if (!opts.isBusy) streamBusy = true;
+      awaitingEcho = text; // 터미널에 그대로 들어갔는지 뒤에서 대조한다
+      echoAt = Date.now();
       lastChangeAt = Date.now(); // 방금 보냈으니 한동안 자주 들여다본다
       updateState();
       reschedule();
@@ -1371,30 +1413,27 @@ window.ClaudeChat = (function () {
     let prefixUntil = 0;
     const CTRL_WORD = /^[a-zA-Z[\]\\^_]$/;
     /*
-     * 입력창이 없는 읽기 전용 모드에서도 단축키는 통해야 하므로, 그때는 화면 자체가
-     * 키를 받는다 (root.tabIndex = -1 → focus() 로만 손이 간다).
+     * 입력창이 없는 모드(앞으로 생길 수 있다)에서도 단축키는 통해야 하므로,
+     * 그때는 화면 자체가 키를 받는다 (root.tabIndex = -1 → focus() 로만 손이 간다).
      */
     const keyTarget = canType ? ta : root;
     if (!canType) {
       root.tabIndex = -1;
-      /*
-       * 아무 데도 손이 가 있지 않으면 키가 화면까지 오지 않는다. 읽기 전용 모드에서는
-       * 글칸을 누를 일이 없으므로, 화면을 누르면 화면 자신에게 손을 돌려 둔다
-       * (그래야 Ctrl+B 같은 tmux 단축키가 계속 통한다. 글 고르기는 방해하지 않는다).
-       */
       root.addEventListener('mouseup', () => {
         const sel = window.getSelection && String(window.getSelection());
         if (sel) return; // 글을 고르는 중이면 그대로 둔다
         if (root.contains(document.activeElement) && document.activeElement !== document.body) return;
         try { root.focus({ preventScroll: true }); } catch (e) { root.focus(); }
       });
+    }
 
-      /*
-       * Ctrl+<글자> 를 터미널로 넘기는 것은 **붙어 보기 모드에서만** 한다.
-       * armux 세션 화면에는 넘길 터미널이 없다(opts.write 가 빈 함수다). 예전에는
-       * 거기서도 가로채는 바람에 입력창의 Ctrl+A(전체 선택)·Ctrl+E 같은 글자 편집
-       * 키가 먹지 않고 "tmux 키 전달 중…" 만 떴다.
-       */
+    /*
+     * Ctrl+<글자> 를 터미널로 넘기는 것은 **그 아래에 진짜 터미널이 있는 모드**
+     * (붙어 보기)에서만 한다. armux 세션 화면에는 넘길 터미널이 없어(opts.write 가
+     * 빈 함수다), 거기서도 가로채면 입력창의 Ctrl+A(전체 선택) 같은 글자 편집 키가
+     * 먹지 않고 "tmux 키 전달 중…" 만 떴다.
+     */
+    if (opts.tmuxKeys) {
       keyTarget.addEventListener('keydown', (e) => {
         const now = Date.now();
         // 앞키를 막 눌렀으면 다음 키 하나는 tmux 몫이다
@@ -1421,12 +1460,14 @@ window.ClaudeChat = (function () {
           }
         }
         if (e.ctrlKey && !e.metaKey && !e.altKey && CTRL_WORD.test(e.key)) {
-          // 글을 고르고 있을 때의 Ctrl+C(복사)는 그대로 둔다
+          // 글을 고르거나 입력창에서 편집하는 중의 복사·붙여넣기는 그대로 둔다
           const keep = ['a', 'c', 'v', 'x', 'z', 'y'];
-          if (keep.includes(e.key.toLowerCase()) && !e.shiftKey && window.getSelection && String(window.getSelection())) return;
+          const low = e.key.toLowerCase();
+          if (keep.includes(low) && !e.shiftKey && window.getSelection && String(window.getSelection())) return;
+          if (canType && ['c', 'v', 'x', 'z', 'y'].includes(low) && ta.selectionStart !== ta.selectionEnd) return;
           e.preventDefault();
           e.stopPropagation();
-          const code = e.key.toLowerCase().charCodeAt(0) - 96; // a→1 … z→26
+          const code = low.charCodeAt(0) - 96; // a→1 … z→26
           opts.write(String.fromCharCode(code > 0 && code < 27 ? code : e.key.charCodeAt(0) & 31));
           prefixUntil = Date.now() + 3000; // tmux 앞키일 수 있다 — 다음 키도 넘긴다
           setState('tmux 키 전달 중…', '');
@@ -1434,6 +1475,7 @@ window.ClaudeChat = (function () {
         }
       }, true);
     }
+
     /* ------------------------- 슬래시 명령 거들기 -------------------------- */
     /*
      * /model · /clear 같은 명령은 claude 가 알아서 처리한다 (우리는 글을 그대로
