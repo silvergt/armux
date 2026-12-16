@@ -636,6 +636,25 @@ app.whenReady().then(async () => {
   const box3 = await js(`JSON.stringify(agentInputBox(activeLeaf()))`);
   ok('옛 모양(│ > 글 │) 상자도 읽는다', JSON.parse(box3 || 'null') && JSON.parse(box3).text === '옛 모양 상자', box3);
 
+  /* -------------- 화면 조각 (어느 대화인지 맞출 때 쓰는 증거) -------------- */
+  /*
+   * 화면 글로 대화를 맞추려면, 보내는 조각이 기록 속 글의 한 토막이어야 한다.
+   * Claude 화면의 앞머리 기호(● ⎿ ❯ │ …)는 기록에 없으므로 떼고 보낸다 —
+   * 그대로 두면 거의 맞지 않아, 엉뚱한 대화가 열리거나 "기록이 없다" 고 끝났다.
+   */
+  await js(drawLines([
+    '● 리팩터링을 끝내고 검사를 모두 돌렸습니다 (123건 통과)',
+    '  ⎿  src/renderer/claudechat.js 를 고쳤습니다 · 줄 바꿈까지 확인',
+    '❯ 다음은 무엇을 할까요 라고 물어봅니다 여기까지'
+  ]));
+  await sleep(300);
+  const snips = JSON.parse((await js(`JSON.stringify(agentScreenSnippets(activeLeaf()))`)) || '[]');
+  ok('화면 조각에서 앞머리 기호를 뗀다',
+    snips.length >= 2 && snips.every((x) => !/^[●⎿❯│>·•\-\s]/.test(x)), JSON.stringify(snips));
+  ok('뗀 뒤에도 글은 그대로 남는다',
+    snips.some((x) => x.startsWith('리팩터링을 끝내고')) &&
+      snips.some((x) => x.startsWith('src/renderer/claudechat.js')), JSON.stringify(snips));
+
   /*
    * "지금 화면이 Claude 인가" — 채팅을 닫을지 정하는 판단.
    * tmux 가 화면을 덮으면(Ctrl+B s 로 창 고르기) 미리보기에 Claude 글자가 섞여 보이므로,

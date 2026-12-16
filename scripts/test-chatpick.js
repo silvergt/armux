@@ -135,6 +135,28 @@ app.whenReady().then(async () => {
   const r6 = await find({ cwd: WORK, tty, hint: '' });
   ok('이어진 기록이 없으면 그렇다고 표시한다', r6 && r6.gone === true, JSON.stringify(r6));
 
+  /*
+   * 사슬이 끊겨도 포기하지 않는다.
+   *
+   * sessions/<pid>.json 은 프로세스가 **시작할 때의** 세션만 적는다. 오래 켜 둔
+   * claude 는 compact·/clear 로 세션을 갈아타므로 그 짝이 낡고, 중간 기록이 지워져
+   * 있으면 사슬이 끊긴다. 그때 "기록이 없습니다" 로 끝내면 멀쩡히 돌고 있는 대화를
+   * 두고 빈 화면만 보게 된다 — 판에 매인 다른 실마리(훅 · 화면 글)로 다시 찾는다.
+   */
+  const r6b = await find({ cwd: WORK, tty, hint: NEXT_FILE });
+  ok('사슬이 끊겨도 훅이 알려 준 기록으로 이어 간다',
+    r6b && r6b.file === NEXT_FILE && r6b.gone !== true, JSON.stringify(r6b));
+
+  const r6c = await find({ cwd: WORK, tty, hint: '', screen: ['이어진 대화입니다'] });
+  ok('훅이 없으면 화면에 보이는 글로 찾는다',
+    r6c && r6c.file === NEXT_FILE && r6c.gone !== true, JSON.stringify(r6c));
+
+  // 기록은 JSON 이라 따옴표가 \" 로 적힌다 — 따옴표가 든 줄도 맞아야 한다
+  fs.appendFileSync(NEXT_FILE, line('그래서 "따옴표가 든 줄" 도 맞춰야 합니다'));
+  const r6d = await find({ cwd: WORK, tty, hint: '', screen: ['그래서 "따옴표가 든 줄" 도 맞춰야 합니다'] });
+  ok('따옴표가 든 화면 글도 맞춘다',
+    r6d && r6d.file === NEXT_FILE && r6d.gone !== true, JSON.stringify(r6d));
+
   // 껍데기(말 없는) 기록은 "가장 최근" 으로도 고르지 않는다
   const fresh = new Date(Date.now() + 120000);
   fs.utimesSync(PROJ_STUB(NEW_ID), fresh, fresh); // 껍데기가 가장 최신이 되게

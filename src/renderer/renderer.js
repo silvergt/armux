@@ -3310,9 +3310,16 @@ function agentScreenSnippets(leaf) {
     for (let y = end; y >= 0 && y > end - 200 && out.length < 14; y--) {
       const line = buf.getLine(y);
       if (!line) continue;
-      const t = line.translateToString(true).trim();
+      const raw = line.translateToString(true).trim();
+      if (raw.length < 16) continue;
+      if (/^[\s─━│┃┌┐└┘╭╮╯╰▸▾·•✻✽✶✢⏵❯>*+=-]+$/.test(raw)) continue; // 꾸밈 줄
+      /*
+       * 앞머리의 화면 기호(● ⎿ ❯ │ …)는 기록에는 없다. 그대로 두면 "화면에 보이는
+       * 글로 어느 대화인지 맞추기" 가 거의 맞지 않는다 — 떼고 보낸다.
+       * (앞을 떼어도 여전히 기록 속 글의 한 토막이라 대조에는 문제가 없다)
+       */
+      const t = raw.replace(/^[\s●○◉◦⎿└├│┃✻✽✶✢⏵❯>»*·•+=-]+/, '').trim();
       if (t.length < 16) continue;
-      if (/^[\s─━│┃┌┐└┘╭╮╯╰▸▾·•✻✽✶✢⏵❯>*+=-]+$/.test(t)) continue; // 꾸밈 줄
       out.push(t.slice(0, 80));
     }
     return out.sort((a, b) => b.length - a.length).slice(0, 6); // 길수록 알아보기 쉽다

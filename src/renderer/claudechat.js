@@ -1115,7 +1115,9 @@ window.ClaudeChat = (function () {
         if (first && !log.querySelector('.ccv-msg:not(.ccv-work), .ccv-sys')) {
           const name = String(file || '').split('/').pop();
           empty.textContent = gone
-            ? `이 대화는 다른 세션으로 이어졌는데, 그 기록 파일이 남아 있지 않습니다. (${name})`
+            ? '이 대화는 새 세션으로 이어졌는데, 아직 그 기록이 없습니다 ' +
+              '(/clear 처럼 새로 시작했거나, 옛 기록이 지워진 경우입니다). ' +
+              '새 글이 오면 바로 이어서 보여 드립니다.'
             : canType
               ? '새 Claude 세션입니다. 아래에 무엇부터 할지 적어 보세요.'
               : `이 대화에는 아직 주고받은 말이 없습니다. (${name})`;
