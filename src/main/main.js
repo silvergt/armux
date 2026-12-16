@@ -816,6 +816,7 @@ ipcMain.handle('agent:start', (e, { sessionId, ...opts }) => agentsession.start(
 ipcMain.handle('agent:list', (e, { sessionId }) => agentsession.list(sessionId));
 ipcMain.handle('agent:send', (e, { sessionId, id, text }) => agentsession.send(sessionId, id, text));
 ipcMain.handle('agent:interrupt', (e, { sessionId, id }) => agentsession.interrupt(sessionId, id));
+ipcMain.handle('agent:answer', (e, { sessionId, id, ask }) => agentsession.answer(sessionId, id, ask));
 ipcMain.handle('agent:stop', (e, { sessionId, id }) => agentsession.stop(sessionId, id));
 ipcMain.handle('claudechat:read', (e, { sessionId, file, mode, pos, n }) => claudechat.read(sessionId, file, { mode, pos, n }));
 

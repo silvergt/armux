@@ -170,6 +170,24 @@ async function send(sessionId, id, text) {
   return write(sessionId, id, line);
 }
 
+/**
+ * 권한 질문에 답한다 (채팅의 승인 단추).
+ *   ok     — 예 / 아니오
+ *   always — "다음부터 묻지 않기" (claude 가 함께 준 규칙 제안을 그대로 돌려보낸다)
+ */
+async function answer(sessionId, id, ask) {
+  const a = ask || {};
+  const line =
+    '__armux_answer__ ' +
+    JSON.stringify({
+      request_id: String(a.requestId || ''),
+      behavior: a.ok ? 'allow' : 'deny',
+      message: a.ok ? undefined : String(a.message || '사용자가 거절했습니다'),
+      updatedPermissions: a.ok && a.always && Array.isArray(a.suggestions) ? a.suggestions : undefined
+    });
+  return write(sessionId, id, line);
+}
+
 /** 지금 돌고 있는 작업을 멈춘다 */
 async function interrupt(sessionId, id) {
   return write(sessionId, id, '__armux_stop__');
@@ -209,4 +227,4 @@ console.log(JSON.stringify({ ok: true, killed, tmux: name }));
   return runScript(sessionId, body, { id });
 }
 
-module.exports = { install, start, list, send, interrupt, stop };
+module.exports = { install, start, list, send, interrupt, answer, stop };

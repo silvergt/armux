@@ -116,18 +116,31 @@ app.whenReady().then(async () => {
   ok('도구 호출을 눌러 펼칠 수 있다',
     (await js(`!activeLeaf().chat.el.querySelector('.ccv-tool-body').classList.contains('hidden')`)) === true);
 
-  // 입력 → 터미널로 들어가는가 (셸에 실제로 도착하는지 본다)
+  /*
+   * 붙어 보기 모드는 **읽기 전용**이다.
+   * 입력창이 없으니 터미널에 글을 쳐 넣는 길 자체가 없다 — 잘린 글이 가거나
+   * 같은 말이 두 번 올라가는 버그가 구조적으로 불가능하다. 글은 터미널에서 쓴다.
+   */
   await js(`(() => { api.ssh.write(activeLeaf().sessionId, 'cat > ${path.dirname(FIXTURE)}/typed.txt\\r'); return true })()`);
   await sleep(600);
-  await js(`(() => { const r = activeLeaf().chat.el; const ta = r.querySelector('.ccv-input');
-    ta.value = '안녕 클로드'; r.querySelector('.ccv-send').click(); return true })()`);
-  await sleep(800);
-  await js(`(() => { api.ssh.write(activeLeaf().sessionId, '\\x04'); return true })()`); // EOF
+  const ro = await js(`(() => { const r = activeLeaf().chat.el; return {
+    입력창: Boolean(r.querySelector('.ccv-input')),
+    전송: Boolean(r.querySelector('.ccv-send')),
+    안내: (r.querySelector('.ccv-readnote') || {}).textContent || '',
+    단추: (r.querySelector('.ccv-readbtn') || {}).textContent || ''
+  } })()`);
+  ok('붙어 보기 모드에는 입력창·전송 단추가 없다', ro.입력창 === false && ro.전송 === false, JSON.stringify(ro));
+  ok('대신 "읽기 전용 · 터미널에서 쓰기" 안내가 뜬다',
+    ro.안내.includes('읽기 전용') && ro.단추.includes('터미널'), JSON.stringify(ro));
+
+  // 채팅을 열어 두고 만지작거려도 터미널로 들어간 글은 한 글자도 없어야 한다
+  await js(`(() => { const r = activeLeaf().chat.el; r.querySelector('.ccv-log').click(); return true })()`);
+  await sleep(300);
+  await js(`(() => { api.ssh.write(activeLeaf().sessionId, '\\r\\x04'); return true })()`); // 줄 끝 + EOF
   await sleep(600);
   const typedFile = path.join(path.dirname(FIXTURE), 'typed.txt');
-  const typed = fs.existsSync(typedFile) ? fs.readFileSync(typedFile, 'utf8').trim() : '(없음)';
-  ok('입력창에 쓴 글이 터미널로 들어간다', typed === '안녕 클로드', JSON.stringify(typed));
-  ok('보낸 뒤 입력창은 비워진다', (await js(`activeLeaf().chat.el.querySelector('.ccv-input').value`)) === '');
+  const typed = fs.existsSync(typedFile) ? fs.readFileSync(typedFile, 'utf8') : '';
+  ok('채팅이 터미널에 글을 쳐 넣지 않는다', typed.trim() === '', JSON.stringify(typed));
 
   // 승인 버튼: 기다리는 중일 때만 보이고, 누르면 그 키가 터미널로 간다
   ok('평소에는 승인 줄이 숨어 있다', await js(`activeLeaf().chat.el.querySelector('.ccv-ask').classList.contains('hidden')`));
@@ -157,12 +170,12 @@ app.whenReady().then(async () => {
   const catCmd = 'cat -v > ' + keyFile2 + String.fromCharCode(13);
   await js('(() => { api.ssh.write(activeLeaf().sessionId, ' + JSON.stringify(catCmd) + '); return true })()');
   await sleep(500);
-  await js(`(() => { const ta = activeLeaf().chat.el.querySelector('.ccv-input'); ta.focus();
-    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true, cancelable: true }));
+  await js(`(() => { const r = activeLeaf().chat.el; r.focus();
+    r.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true, cancelable: true }));
     return true })()`);
   await sleep(250);
-  await js(`(() => { const ta = activeLeaf().chat.el.querySelector('.ccv-input');
-    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true, cancelable: true }));
+  await js(`(() => { const r = activeLeaf().chat.el;
+    r.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true, cancelable: true }));
     return true })()`);
   await sleep(400);
   await js(`(() => { api.ssh.write(activeLeaf().sessionId, '\\r\\x04'); return true })()`);
@@ -176,16 +189,17 @@ app.whenReady().then(async () => {
       draft: () => null, isAgentScreen: () => true, transcript: () => '', paneKey: () => '%ime',
       onBackToTerminal: () => {} });
     document.body.appendChild(c.el);
-    const ta = c.el.querySelector('.ccv-input'); ta.focus();
-    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', ctrlKey: true, bubbles: true, cancelable: true }));
-    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', code: 'KeyS', bubbles: true, cancelable: true }));
+    c.el.focus();
+    c.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', ctrlKey: true, bubbles: true, cancelable: true }));
+    c.el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', code: 'KeyS', bubbles: true, cancelable: true }));
     c.dispose(); c.el.remove();
     return JSON.stringify(sent) })()`);
   ok('한글 입력기가 켜져 있어도 tmux 앞키 다음 글자가 간다',
     JSON.parse(imeTmux || '[]').join('') === String.fromCharCode(2) + 's', String(imeTmux));
 
   ok('Ctrl+B 와 그다음 키가 터미널(tmux)로 간다', tk.includes('^B') && tk.includes('s'), JSON.stringify(tk));
-  ok('그 키들은 입력창에 적히지 않는다', (await js(`activeLeaf().chat.el.querySelector('.ccv-input').value`)) === '');
+  ok('읽기 전용이라 그 키가 글로 적힐 곳이 없다',
+    (await js(`activeLeaf().chat.el.querySelector('.ccv-input') === null`)) === true);
 
   // 표와 색(마크다운)이 제대로 그려지는가
   fs.appendFileSync(FIXTURE, JSON.stringify({ type: 'assistant', uuid: `tbl-${Date.now()}`,
@@ -252,12 +266,14 @@ app.whenReady().then(async () => {
   ok('위를 보고 있을 때만 머리줄이 상태를 알려 준다', away.includes('작업 중'),
     JSON.stringify(away));
 
-  // 멈춤 단추 — 입력창(전송) 왼쪽에 붙어 있고, 돌고 있을 때만 보인다
-  ok('돌고 있으면 전송 버튼 옆에 멈춤 단추가 보인다',
+  // 멈춤 단추 — 아래줄 오른쪽 단추 바로 왼쪽에 붙어 있고, 돌고 있을 때만 보인다
+  // (붙어 보기 모드는 "터미널에서 쓰기", armux 세션은 "전송" 이 그 오른쪽 단추다)
+  ok('돌고 있으면 아래줄에 멈춤 단추가 보인다',
     (await js(`(() => { const r = activeLeaf().chat.el; const b = r.querySelector('.ccv-stopbtn');
       const foot = r.querySelector('.ccv-foot');
+      const right = r.querySelector('.ccv-send') || r.querySelector('.ccv-readbtn');
       return Boolean(b) && !b.classList.contains('hidden') && foot.contains(b)
-        && b.nextElementSibling === r.querySelector('.ccv-send') })()`)) === true);
+        && b.nextElementSibling === right })()`)) === true);
   const stopFile = path.join(path.dirname(FIXTURE), 'stop.txt');
   await js('(() => { api.ssh.write(activeLeaf().sessionId, ' + JSON.stringify('cat -v > ' + stopFile + String.fromCharCode(13)) + '); return true })()');
   await sleep(500);
@@ -394,9 +410,10 @@ app.whenReady().then(async () => {
   // 연결이 끊긴 판에서는 보낼 수 없다고 알려 준다
   await js(`(() => { const l = activeLeaf(); l.status = 'closed'; l.chat.sync(); return true })()`);
   await sleep(300);
-  const off = await js(`(() => { const r = activeLeaf().chat.el; const ta = r.querySelector('.ccv-input');
-    return { 막힘: ta.disabled, 안내: ta.placeholder } })()`);
-  ok('끊긴 판에서는 입력을 막고 이유를 적는다', off.막힘 && off.안내.includes('연결'), JSON.stringify(off));
+  const off = await js(`(() => { const r = activeLeaf().chat.el;
+    return { 흐림: r.querySelector('.ccv-foot').classList.contains('ccv-off'),
+      안내: (r.querySelector('.ccv-readnote') || {}).textContent || '' } })()`);
+  ok('끊긴 판에서는 아래줄에 이유를 적는다', off.흐림 && off.안내.includes('연결'), JSON.stringify(off));
   await js(`(() => { const l = activeLeaf(); l.status = 'ready'; l.hookByPane = {}; l.chat.sync(); return true })()`);
   await sleep(300);
 
@@ -675,31 +692,19 @@ app.whenReady().then(async () => {
   ok('여러 줄이면 몇 줄인지 함께 알려 준다',
     JSON.parse(box5 || 'null') && JSON.parse(box5).rows === 2 && JSON.parse(box5).text === '두 줄짜리\n이어지는 줄', box5);
 
-  /* --------------------- 두 입력칸이 같은 글을 들고 있는가 -------------------- */
+  /* ------------------- 붙어 보기 모드는 읽기 전용이다 ---------------------- */
   /*
-   * 터미널의 Claude 입력칸과 채팅 입력창은 같은 글이어야 한다.
-   * 여기서는 "터미널 입력칸" 과 "터미널로 나가는 글" 을 우리가 쥔 채로 채팅 화면
-   * 하나를 따로 띄워, 양쪽이 서로 맞춰지는지 본다.
+   * 터미널 화면을 읽어 옮겨 주는 쪽(붙어 보기)에는 입력창이 없다. 거기서 글을
+   * 보내려면 결국 터미널 입력칸에 키를 쳐 넣어야 하는데, 화면은 접히고 잘리는
+   * 그림이라 지금 무엇이 들어 있는지 정확히 알 수 없었다 (앞부분만 전송되거나
+   * 같은 말이 두 번 올라갔다). 그래서 이 모드는 읽기만 한다 — 터미널로 나가는 것은
+   * 키 하나짜리(승인 · 멈춤 · tmux 단축키)뿐이다.
    */
   await js(`(() => {
     window.__sent = [];
-    window.__draft = { text: '', rows: 1 };
     window.__chat = window.ClaudeChat.create({
       sessionId: () => activeLeaf().sessionId,
-      // 진짜 터미널처럼 받은 키를 입력칸에 반영한다 (지우기·붙여넣기·Enter)
-      write: (t) => {
-        window.__sent.push(t);
-        const ESC = String.fromCharCode(27), DEL = String.fromCharCode(127), CR = String.fromCharCode(13);
-        let text = (window.__draft && window.__draft.text) || '';
-        const body = String(t).split(ESC + '[200~').join('').split(ESC + '[201~').join('');
-        for (const ch of body) {
-          if (ch === DEL) text = text.slice(0, -1);
-          else if (ch === CR) text = '';
-          else if (ch === ESC) continue;
-          else text += ch;
-        }
-        window.__draft = Object.assign({}, window.__draft, { text });
-      },
+      write: (t) => { window.__sent.push(t); },
       isBusy: () => false,
       workingLine: () => '',
       cancelAt: () => 0,
@@ -710,145 +715,149 @@ app.whenReady().then(async () => {
       transcript: () => ${JSON.stringify(FIXTURE)},
       tty: () => '',
       screen: () => [],
-      draft: () => window.__draft,
       isAgentScreen: () => window.__agentScreen !== false,
-      pathForFile: (f) => '/내PC/' + f.name,
-      attachFiles: (paths) => { window.__uploaded = paths; return Promise.resolve(paths.map((p) => '/root/.armux/dropped/' + p.split('/').pop())); },
-      attachClipboardImage: () => Promise.resolve({ hasImage: true, paths: ['/root/.armux/dropped/armux-paste-1.png'] }),
       paneKey: () => '%sync',
       onBackToTerminal: () => { window.__left = true; }
     });
     document.body.appendChild(window.__chat.el);
     return true })()`);
   await sleep(900);
-  const syncTa = `window.__chat.el.querySelector('.ccv-input')`;
-  const setDraft = (text, rows) =>
-    js(`(() => { window.__draft = { text: ${JSON.stringify(text)}, rows: ${rows || 1} }; return true })()`);
-  const typeInChat = async (value) => {
-    await js(`(() => { window.__sent = []; const ta = ${syncTa};
-      ta.focus(); ta.value = ${JSON.stringify(value)}; ta.dispatchEvent(new Event('input')); return true })()`);
-    await sleep(700);
-    return JSON.parse((await js(`JSON.stringify(window.__sent)`)) || '[]');
-  };
 
-  /*
-   * 규칙: 채팅 입력창이 유일한 주인이다.
-   * 터미널 화면에서 읽은 글은 "보낼 글" 로 쓰지 않는다 — 화면은 접히고 잘리는
-   * 그림이라, 잘린 글이 그대로 전송돼 같은 말이 두 번 올라가는 일이 있었다.
-   */
-  await js(`(() => { ${syncTa}.blur(); ${syncTa}.value = ''; return true })()`);
-  await setDraft('터미널에서 친 글입니다');
-  await sleep(900);
-  ok('터미널에 쓴 글이 채팅 입력창을 건드리지 않는다',
-    (await js(`${syncTa}.value`)) === '', JSON.stringify(await js(`${syncTa}.value`)));
+  const roFoot = await js(`(() => { const r = window.__chat.el; return JSON.stringify({
+    입력창: Boolean(r.querySelector('.ccv-input')),
+    전송: Boolean(r.querySelector('.ccv-send')),
+    안내: (r.querySelector('.ccv-readnote') || {}).textContent || '',
+    단추: (r.querySelector('.ccv-readbtn') || {}).textContent || ''
+  }) })()`);
+  const rf = JSON.parse(roFoot || '{}');
+  ok('읽기 전용 모드에는 입력창·전송 단추가 없다', rf.입력창 === false && rf.전송 === false, roFoot);
+  ok('"터미널에서 쓰기" 단추로 안내한다',
+    String(rf.단추).includes('터미널') && String(rf.안내).includes('읽기 전용'), roFoot);
 
-  const whileTyping = await typeInChat('내가 치는 중인 글 ');
-  ok('치는 동안에는 터미널로 보내지 않는다', whileTyping.length === 0, JSON.stringify(whileTyping));
-  await setDraft('터미널 쪽 글이 바뀌었다');
-  await sleep(900);
-  ok('치는 동안에도 입력창은 그대로',
-    (await js(`${syncTa}.value`)) === '내가 치는 중인 글 ',
-    JSON.stringify(await js(`${syncTa}.value`)));
-
-  // 터미널 화면으로 돌아갈 때 — 입력칸을 비우고(Ctrl+U) 쓰던 글을 통째로 옮긴다
-  await setDraft('터미널에 남아 있던 다른 글');
+  // 그 단추를 누르면 터미널 화면으로 돌아간다 — 쓰던 글을 밀어 넣는 일은 없다
   await js(`(() => { window.__sent = []; window.__left = false;
-    [...window.__chat.el.querySelectorAll('.ccv-hbtn')].find((b) => b.textContent === '터미널').click();
+    window.__chat.el.querySelector('.ccv-readbtn').click(); return true })()`);
+  await sleep(300);
+  const back = JSON.parse((await js(`JSON.stringify({ 나감: window.__left, 보낸것: window.__sent })`)) || '{}');
+  ok('터미널로 돌아갈 때 아무 글도 보내지 않는다',
+    back.나감 === true && back.보낸것.length === 0, JSON.stringify(back));
+
+  // tmux 단축키는 입력창이 없어도 그대로 통한다 (앞키 Ctrl+B 와 그다음 키 하나)
+  await js(`(() => { window.__sent = []; const r = window.__chat.el; r.focus();
+    r.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', ctrlKey: true, bubbles: true }));
+    r.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', bubbles: true }));
     return true })()`);
+  await sleep(300);
+  const tmuxKeys = JSON.parse((await js(`JSON.stringify(window.__sent)`)) || '[]');
+  ok('Ctrl+B s 가 그대로 tmux 로 간다',
+    tmuxKeys.join('') === String.fromCharCode(2) + 's',
+    JSON.stringify(tmuxKeys.map((x) => x.replace(/\x02/g, '<C-b>'))));
+
+  /* --------------------- armux 세션(✳) 의 입력창 --------------------------- */
+  /*
+   * 채팅에서 글을 보낼 수 있는 것은 이쪽뿐이다. 터미널에 키를 흉내 내 넣는 대신
+   * 세션에 글 한 줄을 그대로 건넨다 — 잘릴 데가 없으니 중복될 데도 없다.
+   */
+  await js(`(() => {
+    window.__msgs = [];
+    window.__stopped = 0;
+    window.__keys = [];
+    window.__agentChat = window.ClaudeChat.create({
+      sessionId: () => activeLeaf().sessionId,
+      fixedFile: () => ${JSON.stringify(FIXTURE)},
+      send: (t) => { window.__msgs.push(t); },
+      interrupt: () => { window.__stopped++; },
+      write: (t) => { window.__keys.push(t); },
+      isReady: () => true,
+      pathForFile: (f) => '/내PC/' + f.name,
+      attachFiles: (paths) => { window.__uploaded = paths;
+        return Promise.resolve(paths.map((x) => '/root/.armux/dropped/' + x.split('/').pop())); },
+      attachClipboardImage: () => Promise.resolve({ hasImage: true, paths: ['/root/.armux/dropped/armux-paste-1.png'] }),
+      onBackToTerminal: () => { window.__leftAgent = true; }
+    });
+    document.body.appendChild(window.__agentChat.el);
+    return true })()`);
+  await sleep(900);
+  const agTa = `window.__agentChat.el.querySelector('.ccv-input')`;
+  ok('armux 세션에는 입력창이 있다', (await js(`Boolean(${agTa})`)) === true);
+
+  await js(`(() => { window.__msgs = []; window.__keys = []; const ta = ${agTa};
+    ta.value = '안녕 클로드'; window.__agentChat.el.querySelector('.ccv-send').click(); return true })()`);
   await sleep(400);
-  const moved = JSON.parse((await js(`JSON.stringify(window.__sent)`)) || '[]');
-  ok('터미널로 돌아갈 때 입력칸을 비우고 통째로 옮긴다',
-    moved.join('') === String.fromCharCode(21) + '내가 치는 중인 글 ',
-    JSON.stringify(moved.map((x) => x.replace(/\x15/g, '<C-u>'))));
+  const one = JSON.parse((await js(`JSON.stringify({ 보낸글: window.__msgs, 키: window.__keys })`)) || '{}');
+  ok('보낸 글이 한 번만, 쓴 그대로 간다',
+    one.보낸글.length === 1 && one.보낸글[0] === '안녕 클로드' && one.키.length === 0, JSON.stringify(one));
+  ok('보내면 입력창이 비워진다', (await js(`${agTa}.value`)) === '');
 
-  // tmux 가 화면을 덮고 있으면(창 고르기) 아예 손대지 않는다 — 단축키가 먹어야 한다
-  await js(`(() => { window.__agentScreen = false; return true })()`);
-  await setDraft('창 고르기 화면');
-  const chooser = await typeInChat('엉뚱한 글');
-  ok('Claude 화면이 아니면 터미널로 아무것도 보내지 않는다', chooser.length === 0, JSON.stringify(chooser));
-  await js(`(() => { window.__agentScreen = true; ${syncTa}.value = ''; return true })()`);
-  await setDraft('');
-  await sleep(700);
-
-  // 보내기 — 터미널에 뭐가 남아 있든 "비우고 → 통째로 → Enter"
-  await setDraft('터미널에 남아 있던 잘린 글');
-  await js(`(() => { window.__sent = []; const ta = ${syncTa};
-    ta.value = '내가 쓴 온전한 글'; window.__chat.el.querySelector('.ccv-send').click(); return true })()`);
-  await sleep(400);
-  const sent1 = JSON.parse((await js(`JSON.stringify(window.__sent)`)) || '[]');
-  ok('보낼 때 입력칸을 먼저 비운다 (잘린 글이 섞이지 않게)',
-    sent1.join('') === String.fromCharCode(21) + '내가 쓴 온전한 글' + String.fromCharCode(13),
-    JSON.stringify(sent1.map((x) => x.replace(/\x15/g, '<C-u>').replace(/\r/g, '<CR>'))));
-  ok('보내면 입력창이 비워진다', (await js(`${syncTa}.value`)) === '');
-
-  // 여러 줄은 붙여넣기로 감싸서 (줄마다 Enter 가 되면 토막 나서 전송된다)
-  await setDraft('');
-  await js(`(() => { window.__sent = []; const ta = ${syncTa};
+  // Enter 로도 보낸다 · 여러 줄이어도 한 덩어리 한 번
+  await js(`(() => { window.__msgs = []; const ta = ${agTa};
     ta.value = '첫 줄' + String.fromCharCode(10) + '둘째 줄';
-    window.__chat.el.querySelector('.ccv-send').click(); return true })()`);
+    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true })()`);
   await sleep(400);
-  const multi = JSON.parse((await js(`JSON.stringify(window.__sent)`)) || '[]');
-  ok('여러 줄은 붙여넣기로 감싼다',
-    multi.join('').includes('[200~') && multi.join('').includes('[201~'), JSON.stringify(multi));
+  const multi = JSON.parse((await js(`JSON.stringify(window.__msgs)`)) || '[]');
+  ok('여러 줄도 한 번에 한 덩어리로 간다',
+    multi.length === 1 && multi[0] === '첫 줄\n둘째 줄', JSON.stringify(multi));
 
-  // 승인 질문·선택지가 떠 있으면 아예 건드리지 않는다
-  await js(`(() => { window.__waiting = true; return true })()`);
-  await setDraft('1. Yes');
-  await js(`(() => { window.__sent = []; const ta = ${syncTa}; ta.value = '보낼 글';
-    window.__chat.el.querySelector('.ccv-send').click(); return true })()`);
-  await sleep(400);
-  const whileAsk = JSON.parse((await js(`JSON.stringify(window.__sent)`)) || '[]');
-  ok('승인 질문 중에도 보내는 것은 한 번뿐', whileAsk.join('').split(String.fromCharCode(13)).length === 2,
-    JSON.stringify(whileAsk.map((x) => x.replace(/\x15/g, '<C-u>').replace(/\r/g, '<CR>'))));
-  await js(`(() => { window.__waiting = false; return true })()`);
+  // 빈 글(공백만)은 보내지 않는다
+  await js(`(() => { window.__msgs = []; const ta = ${agTa}; ta.value = '   ';
+    window.__agentChat.el.querySelector('.ccv-send').click(); return true })()`);
+  await sleep(300);
+  ok('빈 글은 보내지 않는다', (await js(`window.__msgs.length`)) === 0);
+  await js(`(() => { ${agTa}.value = ''; return true })()`);
 
-  // Claude 가 띄워 둔 추천 문구는 "글" 이 아니라 회색 안내로만
-  await js(`(() => { window.__draft = { text: '', rows: 1, hint: '업데이트해서 확인해볼게' };
-    const ta = ${syncTa}; ta.value = ''; return true })()`);
-  await sleep(900);
-  const ghost = await js(`JSON.stringify({ 값: ${syncTa}.value, 안내: ${syncTa}.placeholder })`);
-  ok('추천 문구는 입력된 글이 아니라 회색 안내로 뜬다',
-    JSON.parse(ghost).값 === '' && JSON.parse(ghost).안내 === '업데이트해서 확인해볼게', ghost);
-  await js(`(() => { window.__draft = { text: '', rows: 1, hint: '' }; return true })()`);
-  await sleep(900);
-  ok('추천이 사라지면 안내도 원래대로',
-    String(await js(`${syncTa}.placeholder`)).includes('메시지 입력'));
+  // 멈춤은 키(Esc)가 아니라 세션에 직접 알린다
+  await js(`(() => { window.__stopped = 0; window.__keys = [];
+    const s = window.__agentChat.el.querySelector('.ccv-stopbtn'); s.classList.remove('hidden'); s.click();
+    return true })()`);
+  await sleep(200);
+  const stopCall = JSON.parse((await js(`JSON.stringify({ 멈춤: window.__stopped, 키: window.__keys })`)) || '{}');
+  ok('멈춤은 세션에 직접 알린다', stopCall.멈춤 === 1 && stopCall.키.length === 0, JSON.stringify(stopCall));
 
   /* --------------------- 파일·그림 붙여넣기 ----------------------------- */
   // 파일을 붙여넣으면 서버로 올리고 그 "서버 경로" 가 입력창에 들어간다
-  await js(`(() => { const ta = ${syncTa}; ta.value = ''; ta.focus();
+  await js(`(() => { const ta = ${agTa}; ta.value = ''; ta.focus();
     const dt = new DataTransfer();
     dt.items.add(new File(['x'], 'shot.png', { type: 'image/png' }));
     ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
     return true })()`);
   await sleep(600);
-  const pasted = await js(`JSON.stringify({ 값: ${syncTa}.value, 올린것: window.__uploaded })`);
+  const pasted = await js(`JSON.stringify({ 값: ${agTa}.value, 올린것: window.__uploaded })`);
   ok('파일을 붙여넣으면 올리고 경로를 적어 준다',
     JSON.parse(pasted).값.includes('/root/.armux/dropped/shot.png') &&
       JSON.parse(pasted).올린것.join('') === '/내PC/shot.png', pasted);
 
   // 스크린샷(경로가 없는 그림)은 본체가 클립보드에서 읽어 올린다
-  await js(`(() => { const ta = ${syncTa}; ta.value = ''; ta.focus();
+  await js(`(() => { const ta = ${agTa}; ta.value = ''; ta.focus();
     const dt = new DataTransfer();
     // 파일 목록은 비어 있고 "Files" 종류만 있는 경우 (스크린샷 붙여넣기)
     Object.defineProperty(dt, 'types', { value: ['Files'] });
     ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
     return true })()`);
   await sleep(600);
-  const shot = await js(`${syncTa}.value`);
+  const shot = await js(`${agTa}.value`);
   ok('스크린샷을 붙여넣으면 올린 그림 경로가 들어간다',
     String(shot).includes('armux-paste-1.png'), JSON.stringify(shot));
 
   // 끌어다 놓아도 같다
-  await js(`(() => { const r = window.__chat.el; const ta = ${syncTa}; ta.value = '';
+  await js(`(() => { const r = window.__agentChat.el; const ta = ${agTa}; ta.value = '';
     const dt = new DataTransfer();
     dt.items.add(new File(['x'], 'doc.pdf', { type: 'application/pdf' }));
     r.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
     return true })()`);
   await sleep(600);
-  const dropped = await js(`${syncTa}.value`);
+  const dropped = await js(`${agTa}.value`);
   ok('끌어다 놓은 파일도 올리고 경로를 적어 준다', String(dropped).includes('doc.pdf'), JSON.stringify(dropped));
-  await js(`(() => { ${syncTa}.value = ''; return true })()`);
+
+  // 읽기 전용 모드에 끌어다 놓으면 적을 곳이 없으니 올리지도 않는다
+  await js(`(() => { window.__uploaded = null; const r = window.__chat.el;
+    const dt = new DataTransfer();
+    dt.items.add(new File(['x'], 'nope.pdf', { type: 'application/pdf' }));
+    r.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    return true })()`);
+  await sleep(400);
+  ok('읽기 전용에는 파일을 올리지 않는다', (await js(`window.__uploaded === null`)) === true);
+  await js(`(() => { window.__agentChat.dispose(); window.__agentChat.el.remove(); return true })()`);
+  await sleep(200);
 
   // 터미널이 Claude 화면을 벗어나면 채팅도 따라 나간다 (Ctrl+B s 로 tmux 메뉴 등)
   await js(`(() => { window.__left = false; window.__agentScreen = true; return true })()`);
@@ -859,7 +868,7 @@ app.whenReady().then(async () => {
   // 한 번도 Claude 화면을 못 본 채팅은 함부로 닫지 않는다
   const neverSaw = await js(`(() => { window.__left2 = false;
     const c = window.ClaudeChat.create({ sessionId: () => activeLeaf().sessionId, write: () => {},
-      isReady: () => true, isWaiting: () => false, draft: () => null,
+      isReady: () => true, isWaiting: () => false,
       isAgentScreen: () => false, transcript: () => '', paneKey: () => '%never',
       onBackToTerminal: () => { window.__left2 = true; } });
     document.body.appendChild(c.el); window.__never = c; return true })()`);

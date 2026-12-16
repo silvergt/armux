@@ -4542,6 +4542,121 @@ details.ccv-note > pre {
 html.ui-light .ccv-input { background: #fff; border-color: rgba(0, 0, 0, 0.08); }
 .ccv-input::placeholder { color: var(--ccv-muted); }
 .ccv-input:focus { outline: none; border-color: var(--ccv-accent); }
+/* --------------------------- 슬래시 명령 목록 --------------------------- */
+.ccv-slash {
+  flex: none;
+  width: 100%;
+  max-width: var(--ccv-col);
+  margin: 0 auto;
+  padding: 0 var(--ccv-gutter);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ccv-slash.hidden { display: none; }
+.ccv-slash-row {
+  text-align: left;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ccv-fg);
+  font-family: var(--ccv-mono);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ccv-slash-row:hover, .ccv-slash-row.on { background: var(--ccv-card); color: var(--ccv-accent); }
+
+/* ------------------------------ 권한 질문 ------------------------------ */
+/*
+ * armux 세션에서 claude 가 "이 도구를 써도 되느냐" 고 물을 때 뜨는 카드.
+ * 답하기 전까지 세션이 멈춰 기다리므로 눈에 띄어야 한다.
+ */
+.ccv-askcard {
+  border: 1px solid var(--ccv-accent);
+  border-radius: 14px;
+  padding: 12px 14px;
+  background: var(--ccv-card);
+  font-family: var(--ccv-sans);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.ccv-askcard.ccv-askcard-no { border-color: var(--ccv-line); }
+.ccv-askcard-head { display: flex; align-items: center; gap: 8px; }
+.ccv-askcard-ico { color: var(--ccv-accent); }
+.ccv-askcard-t { font-weight: 600; }
+.ccv-askcard-sum {
+  margin-top: 6px;
+  font-family: var(--ccv-mono);
+  font-size: 12.5px;
+  color: var(--ccv-fg);
+  word-break: break-all;
+  white-space: pre-wrap;
+}
+.ccv-askcard-why { margin-top: 4px; color: var(--ccv-muted); font-size: 13px; }
+.ccv-askcard-more { margin-top: 8px; }
+.ccv-askcard-more summary { color: var(--ccv-muted); font-size: 12.5px; cursor: pointer; }
+.ccv-askcard-more pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ccv-bg);
+  font-family: var(--ccv-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 240px;
+  overflow: auto;
+}
+.ccv-askcard-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.ccv-askcard-btns.hidden { display: none; }
+.ccv-askcard-btn {
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--ccv-line);
+  background: transparent;
+  color: var(--ccv-fg);
+  font-family: var(--ccv-sans);
+  font-size: 13px;
+  cursor: pointer;
+}
+.ccv-askcard-btn:hover { border-color: var(--ccv-accent); color: var(--ccv-accent); }
+.ccv-askcard-yes { border-color: var(--ccv-accent); color: var(--ccv-accent); }
+.ccv-askcard-done { margin-top: 8px; color: var(--ccv-muted); font-size: 13px; }
+.ccv-askcard-done.hidden { display: none; }
+
+/* 붙어 보기 모드(읽기 전용)의 아래줄 — 입력창 자리에 안내와 단추만 */
+.ccv-foot-read {
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ccv-readnote {
+  flex: 1;
+  min-width: 0;
+  color: var(--ccv-muted);
+  font-family: var(--ccv-sans);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ccv-readbtn {
+  flex: none;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--ccv-line);
+  background: var(--ccv-card);
+  color: var(--ccv-fg);
+  font-family: var(--ccv-sans);
+  font-size: 13px;
+  cursor: pointer;
+}
+.ccv-readbtn:hover { border-color: var(--ccv-accent); color: var(--ccv-accent); }
+html.ui-light .ccv-readbtn { background: #fff; border-color: rgba(0, 0, 0, 0.08); }
+.ccv-foot-read .ccv-stopbtn { margin-bottom: 0; }
+
 .ccv-stopbtn {
   flex: none;
   width: 38px;

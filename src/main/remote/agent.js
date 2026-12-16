@@ -93,7 +93,18 @@ function run(args) {
     '-p',
     '--input-format', 'stream-json',
     '--output-format', 'stream-json',
-    '--verbose'
+    '--verbose',
+    /*
+     * 권한 질문을 우리가 받는다.
+     *
+     * 이 깃발이 없으면 claude 는 "물어볼 사람이 없다" 고 보고, 승인이 필요한 도구
+     * 호출을 말없이 거절해 버린다 (system/permission_denied → 도구 결과가 오류).
+     * 이 깃발을 주면 대신
+     *   control_request { subtype: 'can_use_tool', tool_name, input, ... }
+     * 가 내려오고, 우리가 control_response 로 예·아니오를 답한다. 그 답을 채팅의
+     * 승인 단추에 그대로 잇는다.
+     */
+    '--permission-prompt-tool=stdio'
   ];
   if (args.resume) argv.push('--resume', String(args.resume));
   else argv.push('--session-id', session);
@@ -108,6 +119,64 @@ function run(args) {
 
   const child = cp.spawn(claude, argv, { cwd, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
 
+  /** claude 의 stdin 으로 한 줄 */
+  const toClaude = (obj) => {
+    try { child.stdin.write(JSON.stringify(obj) + '\n'); }
+    catch (e) { log.write(`[stdin] ${String(e)}\n`); }
+  };
+
+  /* --------------------------- 첫 인사(initialize) -------------------------- */
+  /*
+   * SDK 가 하는 것과 같은 첫 인사. 답으로 이 서버에서 쓸 수 있는 슬래시 명령 목록
+   * 같은 것이 내려온다 — 통째로는 길어서 init.json 에 적어 두고, 기록에는 이름만
+   * 짧게 남긴다.
+   */
+  const INIT_ID = 'armux-init';
+  toClaude({ type: 'control_request', request_id: INIT_ID, request: { subtype: 'initialize' } });
+
+  /* --------------------------- 권한 질문 ---------------------------- */
+  const asked = new Map(); // 아직 답하지 않은 질문 (request_id → 무엇을 물었나)
+
+  /** 권한 질문에 답한다 (예: { behavior: 'allow' } · { behavior: 'deny', message }) */
+  const reply = (id, res) => {
+    toClaude({ type: 'control_response', response: { subtype: 'success', request_id: id, response: res } });
+  };
+
+  /** claude 가 보낸 control_request 한 줄 */
+  function onControl(o) {
+    const req = o.request || {};
+    const sub = String(req.subtype || '');
+    const id = o.request_id;
+    if (sub === 'can_use_tool') {
+      asked.set(id, { tool: req.tool_name || '', at: Date.now() });
+      append({
+        type: 'armux',
+        event: 'ask',
+        request_id: id,
+        tool: req.tool_name || '',
+        display: req.display_name || req.tool_name || '',
+        description: req.description || '',
+        input: req.input || {},
+        // "다음부터 묻지 않기" 를 누르면 이걸 그대로 돌려보낸다 (claude 가 준 규칙 제안)
+        suggestions: Array.isArray(req.permission_suggestions) ? req.permission_suggestions : [],
+        tool_use_id: req.tool_use_id || ''
+      });
+      return;
+    }
+    /*
+     * 우리가 못 답하는 물음(사용자 대화상자 따위)은 바로 "못 답한다" 고 알린다.
+     * 그냥 두면 claude 가 답을 기다리느라 세션이 말없이 멎는다.
+     */
+    reply0(id, sub);
+  }
+  const reply0 = (id, sub) => {
+    toClaude({
+      type: 'control_response',
+      response: { subtype: 'error', request_id: id, error: `armux: ${sub || '알 수 없는 물음'} 은 아직 답할 수 없습니다` }
+    });
+    log.write(`[control] 못 답한 물음: ${sub}\n`);
+  };
+
   /* ---------------------------- 나오는 글 ---------------------------- */
   let buf = '';
   child.stdout.setEncoding('utf8');
@@ -118,8 +187,24 @@ function run(args) {
       const line = buf.slice(0, i).trim();
       buf = buf.slice(i + 1);
       if (!line) continue;
-      try { append(JSON.parse(line)); }
-      catch (e) { log.write(`[parse] ${line.slice(0, 500)}\n`); }
+      let o = null;
+      try { o = JSON.parse(line); }
+      catch (e) { log.write(`[parse] ${line.slice(0, 500)}\n`); continue; }
+      if (o && o.type === 'control_request') { onControl(o); continue; }
+      if (o && o.type === 'control_response') {
+        // 첫 인사의 답 — 길어서 기록에는 넣지 않고 따로 적어 둔다
+        const res = (o.response && o.response.response) || {};
+        if (o.response && o.response.request_id === INIT_ID) {
+          try { fs.writeFileSync(path.join(dir, 'init.json'), JSON.stringify(res, null, 1)); }
+          catch (e) { log.write(`[init] ${String(e)}\n`); }
+          const names = Array.isArray(res.commands) ? res.commands.map((c) => c && c.name).filter(Boolean) : [];
+          append({ type: 'armux', event: 'ready', commands: names.slice(0, 200) });
+          continue;
+        }
+        log.write(`[control] ${line.slice(0, 300)}\n`);
+        continue;
+      }
+      append(o);
     }
   });
   child.stderr.setEncoding('utf8');
@@ -152,6 +237,38 @@ function run(args) {
         if (!line) continue;
         if (line === '__armux_stop__') { // 지금 작업을 멈춘다
           try { child.kill('SIGINT'); } catch (e) { /* 이미 끝났으면 그만 */ }
+          continue;
+        }
+        /*
+         * 권한 질문에 대한 답 — 채팅의 승인 단추가 보낸다.
+         *   __armux_answer__ {"request_id":"…","behavior":"allow","updatedPermissions":[…]}
+         * "다음부터 묻지 않기" 는 claude 가 함께 준 규칙 제안(suggestions)을 그대로
+         * 돌려보내는 것이다. 우리가 규칙을 지어내지 않는다.
+         */
+        if (line.startsWith('__armux_answer__ ')) {
+          let a = null;
+          try { a = JSON.parse(line.slice('__armux_answer__ '.length)); }
+          catch (e) { a = null; }
+          if (!a || !a.request_id) { log.write(`[answer] 알 수 없는 답: ${line.slice(0, 200)}\n`); continue; }
+          const res = a.behavior === 'allow'
+            ? Object.assign(
+              { behavior: 'allow' },
+              Array.isArray(a.updatedPermissions) && a.updatedPermissions.length
+                ? { updatedPermissions: a.updatedPermissions }
+                : null
+            )
+            : { behavior: 'deny', message: String(a.message || '사용자가 거절했습니다') };
+          const known = asked.has(a.request_id);
+          asked.delete(a.request_id);
+          reply(a.request_id, res);
+          append({
+            type: 'armux',
+            event: 'answered',
+            request_id: a.request_id,
+            behavior: res.behavior,
+            always: Boolean(res.updatedPermissions),
+            stale: !known // 이미 지나간 질문에 답한 경우 (화면이 뒤처졌을 때)
+          });
           continue;
         }
         try { child.stdin.write(line + '\n'); }

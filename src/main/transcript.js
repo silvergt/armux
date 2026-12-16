@@ -74,17 +74,27 @@ function compact(line) {
     // 오류로 끝난 턴은 그 사실을 적어 준다 (그냥 조용히 끝나면 왜 멈췄는지 알 수 없다)
     const err = /error/i.test(String(d.subtype || '')) || d.is_error === true;
     const why = String(d.result || d.error || d.subtype || '').slice(0, 200);
+    /*
+     * 이 턴에 든 토큰과(들어온 것 + 나간 것) 지금까지의 비용.
+     * 비용은 세션 누적값이라 그렇게 적어 준다 (턴마다의 값이 아니다).
+     */
+    const u = d.usage || {};
+    const tokens =
+      Number(u.input_tokens || 0) + Number(u.output_tokens || 0) +
+      Number(u.cache_creation_input_tokens || 0) + Number(u.cache_read_input_tokens || 0);
     return {
       uuid: d.uuid,
       role: 'meta',
       meta: 'end',
       ts: d.timestamp || '',
+      tokens,
+      cost: Number(d.total_cost_usd || 0),
       blocks: err ? [{ t: 'note', text: '이 턴이 오류로 끝났습니다' + (why ? ' — ' + why : '') }] : []
     };
   }
   /*
-   * 권한 승인 요청. 지금 armux 세션은 --permission-mode auto 로 돌아서 보통은 오지
-   * 않지만, 오면 아무도 답하지 않아 세션이 말없이 멈춘다. 그 사실만이라도 알린다.
+   * 권한 승인 요청(붙어 보기 쪽 기록에 남는 날것). armux 세션에서는 중계기가
+   * armux/ask 로 바꿔 주므로 여기로 오지 않는다 — 혹시 오면 사실만 적어 준다.
    */
   if (d.type === 'control_request') {
     const req = d.request || {};
@@ -111,6 +121,54 @@ function compact(line) {
     };
   }
   if (d.type === 'armux') {
+    /*
+     * 권한 질문 — 채팅에 승인 단추를 띄운다.
+     *   ask      : claude 가 물었다 (아직 답이 없다)
+     *   answered : 누군가 답했다 (그 단추를 치운다)
+     * 둘을 짝지어야 하므로 request_id 를 그대로 들고 간다.
+     */
+    if (d.event === 'ask') {
+      const tool = String(d.tool || '');
+      return {
+        uuid: d.uuid,
+        role: 'ask',
+        ts: d.timestamp || '',
+        ask: {
+          id: String(d.request_id || ''),
+          tool: toolLabel(tool),
+          sum: toolSum(tool, d.input || {}),
+          detail: cut(d.input || {}),
+          why: String(d.description || ''),
+          // "다음부터 묻지 않기" 에 쓸 규칙 제안 (claude 가 준 것을 그대로 돌려보낸다)
+          suggestions: Array.isArray(d.suggestions) ? d.suggestions : []
+        },
+        blocks: []
+      };
+    }
+    if (d.event === 'answered') {
+      return {
+        uuid: d.uuid,
+        role: 'meta',
+        meta: 'answered',
+        ts: d.timestamp || '',
+        answer: { id: String(d.request_id || ''), ok: d.behavior === 'allow', always: Boolean(d.always) },
+        blocks: []
+      };
+    }
+    /*
+     * 첫 인사의 답으로 받은 슬래시 명령 목록 (/model · /clear …).
+     * 그려 둘 글은 없고, 입력창의 자동 완성에만 쓴다.
+     */
+    if (d.event === 'ready') {
+      return {
+        uuid: d.uuid,
+        role: 'meta',
+        meta: 'ready',
+        ts: d.timestamp || '',
+        commands: Array.isArray(d.commands) ? d.commands.map((x) => String(x)) : [],
+        blocks: []
+      };
+    }
     const msg = d.event === 'exited'
       ? '이 세션이 끝났습니다'
       : d.event === 'error'

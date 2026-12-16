@@ -3398,19 +3398,53 @@ function paneShowsAgent(leaf) {
   }
 }
 
-/** 판 머리줄의 "채팅" 버튼을 지금 상태에 맞춘다 */
+/*
+ * 머리줄의 Claude 단추는 판의 형편에 따라 세 모습이 된다.
+ *
+ *   term    — 채팅을 보고 있다 → 터미널로 돌아가기
+ *   chat    — 이 판의 터미널에서 claude 가 돌고 있다 → 그 대화를 읽기(읽기 전용)
+ *   session — 아무것도 없다 → armux 세션(✳)으로 새 대화를 시작한다
+ *
+ * 마지막 모습이 기본이다. 터미널에서 claude 를 띄우고 그 화면을 읽어 옮기는 길보다,
+ * 처음부터 채팅으로 주고받는 길(armux 세션)이 추측할 것도 망가질 것도 없기 때문이다.
+ */
+function claudeBtnMode(leaf) {
+  if (!leaf || leaf.mode !== 'terminal') return '';
+  if (leaf.chatOpen) return 'term';
+  if (paneHasClaude(leaf)) return 'chat';
+  if (leaf.status === 'ready' && leaf.sessionId) return 'session';
+  return '';
+}
+
+function claudeBtnClick(leaf, ev) {
+  const mode = claudeBtnMode(leaf);
+  if (mode === 'session') {
+    // 버튼 자리를 먼저 재어 둔다 (render() 가 헤더를 다시 그리면 좌표를 잃는다)
+    const btn = ev && (ev.currentTarget || ev.target);
+    const r = btn && btn.getBoundingClientRect ? btn.getBoundingClientRect() : null;
+    openAgentSession(leaf, r && r.width ? { x: r.right, y: r.bottom + 4 } : null);
+    return;
+  }
+  if (mode) toggleClaudeChat(leaf);
+}
+
 function syncChatButton(leaf) {
   const b = leaf && leaf._chatBtn;
   if (!b) return;
-  b.classList.toggle('hidden', !paneHasClaude(leaf));
+  const mode = claudeBtnMode(leaf);
+  b.classList.toggle('hidden', !mode);
+  if (!mode) return;
+  const look = {
+    term: { ico: 'term', label: '터미널', title: '터미널 화면으로 (Claude 는 계속 돕니다)' },
+    chat: { ico: 'chat', label: '채팅', title: '이 판에서 도는 Claude 의 대화를 읽습니다 (읽기 전용)' },
+    session: { ico: 'chat', label: 'Claude', title: '채팅으로 새 Claude 세션을 시작합니다 (끊겨도 계속 돕니다)' }
+  }[mode];
   const label = b.querySelector('.pt-label');
-  if (label) label.textContent = leaf.chatOpen ? '터미널' : '채팅';
+  if (label) label.textContent = look.label;
   const ico = b.querySelector('.pt-ico');
-  if (ico) ico.outerHTML = paneIcon(leaf.chatOpen ? 'term' : 'chat');
-  b.title = leaf.chatOpen
-    ? '터미널 화면으로 (Claude 는 계속 돕니다)'
-    : 'Claude 를 채팅 화면으로 보기';
-  b.classList.toggle('on', Boolean(leaf.chatOpen));
+  if (ico) ico.outerHTML = paneIcon(look.ico);
+  b.title = look.title;
+  b.classList.toggle('on', mode === 'term');
 }
 
 /**
@@ -3452,14 +3486,13 @@ function toggleClaudeChat(leaf) {
       tty: () => visiblePaneTty(leaf),
       // 화면에 떠 있는 글 (프로세스가 말하는 세션과 다를 때 대조에 쓴다)
       screen: () => agentScreenSnippets(leaf),
-      // 터미널 입력칸에 쓰여 있는 글 (채팅 입력창과 서로 맞춘다)
-      draft: () => agentInputBox(leaf),
       // 지금도 화면에 Claude 가 떠 있는가 (tmux 메뉴 등으로 벗어나면 채팅을 닫는다)
       isAgentScreen: () => paneShowsAgent(leaf),
-      // 채팅 입력창에 붙여넣거나 끌어다 놓은 파일 → 서버로 올리고 경로를 돌려준다
-      attachFiles: (paths) => uploadForChat(leaf, paths),
-      attachClipboardImage: () => clipboardImageForChat(leaf),
-      pathForFile: (f) => api.util.pathForFile(f),
+      /*
+       * 붙어 보기 모드에는 입력창이 없다 (읽기 전용). 그래서 글·파일을 받는 길
+       * (send · attachFiles · draft) 을 아예 넘기지 않는다 — 터미널에 글을 쳐 넣는
+       * 일이 없으니, 잘린 글이 가거나 같은 말이 두 번 올라갈 수 없다.
+       */
       paneKey: () => visiblePaneId(leaf),
       onBackToTerminal: () => toggleClaudeChat(leaf)
     });
@@ -3507,6 +3540,15 @@ async function openAgentSession(leaf, anchor) {
   }
   const got = await api.claudechat.agentList(leaf.sessionId);
   const live = ((got && got.items) || []).filter((x) => x.alive);
+  /*
+   * 고를 것이 없으면 묻지 않고 바로 띄운다 — 한 번 누르면 채팅이 열리는 것이
+   * 기본 길이어야 한다 (고를 세션이 있을 때만 목록을 보여 준다).
+   */
+  if (!live.length) {
+    el.statusLeft.textContent = '';
+    startAgentSession(leaf);
+    return;
+  }
   const items = [['＋  새 Claude 세션', () => startAgentSession(leaf)]];
   if (live.length) {
     items.push(['-']);
@@ -3553,6 +3595,8 @@ function openAgentChat(leaf, info) {
     fixedFile: () => leaf.agent && leaf.agent.out,
     send: (text) => api.claudechat.agentSend(leaf.sessionId, leaf.agent.session, text),
     interrupt: () => api.claudechat.agentInterrupt(leaf.sessionId, leaf.agent.session),
+    // 권한 질문에 답한다 (채팅의 승인 카드 → 세션 → claude 의 control_response)
+    answer: (ask) => api.claudechat.agentAnswer(leaf.sessionId, leaf.agent.session, ask),
     write: () => {}, // 키를 흉내 내 넣지 않는다
     isReady: () => leaf.status === 'ready' && Boolean(leaf.sessionId),
     attachFiles: (paths) => uploadForChat(leaf, paths),
@@ -6234,15 +6278,9 @@ function renderPaneHeader(leaf) {
    * Claude 가 도는 판에서만 보이는 "채팅" 버튼.
    * 누르면 같은 판에서 터미널 대신 채팅 화면을 보여 준다(서버의 claude 는 그대로 돈다).
    */
-  const chatBtn = mk(
-    leaf.chatOpen ? 'term' : 'chat',
-    leaf.chatOpen ? '터미널' : '채팅',
-    leaf.chatOpen ? '터미널 화면으로 (Claude 는 계속 돕니다)' : 'Claude 를 채팅 화면으로 보기',
-    () => toggleClaudeChat(leaf),
-    'wide pt-chat'
-  );
-  chatBtn.classList.toggle('hidden', !paneHasClaude(leaf));
+  const chatBtn = mk('chat', '채팅', '', (ev) => claudeBtnClick(leaf, ev), 'wide pt-chat');
   leaf._chatBtn = chatBtn;
+  syncChatButton(leaf);
 
   tools.append(
     chatBtn,

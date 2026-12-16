@@ -32,6 +32,7 @@ const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'armux-fake-'));
 const FAKE = path.join(WORK, 'fake-claude.js');
 fs.writeFileSync(FAKE, `#!/usr/bin/env node
 let buf = '';
+let asked = 0; // 권한을 몇 번 물었나
 process.stdin.setEncoding('utf8');
 process.on('SIGINT', () => {
   process.stdout.write(JSON.stringify({ type: 'armux-test', event: 'interrupted' }) + '\\n');
@@ -46,7 +47,34 @@ process.stdin.on('data', (c) => {
     if (!line) continue;
     let d = {};
     try { d = JSON.parse(line); } catch (e) { continue; }
+    // 첫 인사 — 진짜 claude 처럼 쓸 수 있는 슬래시 명령 목록을 돌려준다
+    if (d.type === 'control_request' && (d.request || {}).subtype === 'initialize') {
+      process.stdout.write(JSON.stringify({ type: 'control_response', response: {
+        subtype: 'success', request_id: d.request_id,
+        response: { commands: [{ name: 'model' }, { name: 'clear' }] } } }) + '\\n');
+      continue;
+    }
+    // 권한 질문에 대한 답이 왔다 — 무엇으로 답했는지 그대로 말해 준다
+    if (d.type === 'control_response') {
+      const r = ((d.response || {}).response) || {};
+      process.stdout.write(JSON.stringify({ type: 'assistant', message: { role: 'assistant',
+        content: [{ type: 'text', text: '승인결과: ' + r.behavior + (r.updatedPermissions ? ' 늘' : '') }] } }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', stop_reason: 'end_turn' }) + '\\n');
+      continue;
+    }
     const text = typeof (d.message || {}).content === 'string' ? d.message.content : '?';
+    // "위험" 이 섞인 부탁에는 진짜 claude 처럼 권한을 묻는다
+    if (text.includes('위험')) {
+      asked += 1;
+      process.stdout.write(JSON.stringify({ type: 'control_request', request_id: 'ask-' + asked, request: {
+        subtype: 'can_use_tool', tool_name: 'Bash', display_name: 'Bash',
+        input: { command: 'rm -rf /tmp/armux-fake-target', description: '치우기' },
+        description: '치우기',
+        permission_suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'localSettings',
+          rules: [{ toolName: 'Bash', ruleContent: 'rm -rf /tmp/armux-fake-target' }] }],
+        tool_use_id: 'tu-' + asked } }) + '\\n');
+      continue;
+    }
     // 생각하는 시간을 조금 흉내 낸다 (작업 중 표시를 볼 수 있게)
     setTimeout(() => {
       process.stdout.write(JSON.stringify({
@@ -149,6 +177,96 @@ app.whenReady().then(async () => {
         멈춤단추: !r.querySelector('.ccv-stopbtn').classList.contains('hidden') } })()`);
     ok('답이 채팅에 그려진다', answered.글, JSON.stringify(answered));
     ok('턴이 끝나면 스스로 "완료" 로 내려간다', answered.작업끝 && !answered.멈춤단추, JSON.stringify(answered));
+
+    /* --------------------- 권한 승인 — 카드의 단추로 답한다 -------------------- */
+    /*
+     * claude 가 "이 도구를 써도 되느냐" 고 물으면(control_request/can_use_tool)
+     * 채팅에 카드가 뜨고, 그 단추가 control_response 로 그대로 이어져야 한다.
+     * 답할 길이 없으면 claude 는 그 호출을 말없이 거절해 버린다 — 예전에는 왜
+     * 거절됐는지도 알 수 없었다.
+     */
+    await js(`(() => { const r = activeLeaf().chat.el;
+      r.querySelector('.ccv-input').value = '위험한 일 해줘';
+      r.querySelector('.ccv-send').click(); return true })()`);
+    await sleep(2500);
+    const card = await js(`(() => { const r = activeLeaf().chat.el;
+      const c = [...r.querySelectorAll('.ccv-askcard')].pop();
+      if (!c) return JSON.stringify({ none: true });
+      return JSON.stringify({ 뜸: true,
+        제목: c.querySelector('.ccv-askcard-t').textContent,
+        요약: c.querySelector('.ccv-askcard-sum').textContent,
+        단추: [...c.querySelectorAll('.ccv-askcard-btn')].map((b) => b.textContent),
+        상태: r.querySelector('.ccv-state').textContent }) })()`);
+    const ca = JSON.parse(card || "{}");
+    ok('권한을 물으면 채팅에 승인 카드가 뜬다',
+      ca.뜸 === true && String(ca.제목).includes('Bash') && String(ca.요약).includes('rm -rf'), card);
+    ok('"이번만 · 다음부터 · 아니요" 로 답할 수 있다',
+      (ca.단추 || []).length === 3 && String(ca.단추[1]).includes('다음부터'), JSON.stringify(ca.단추));
+    ok('답하기 전에는 "승인을 기다립니다" 로 알려 준다', String(ca.상태).includes('승인'), JSON.stringify(ca.상태));
+
+    // "예, 다음부터 묻지 않기" → claude 쪽에 규칙 제안(updatedPermissions)까지 간다
+    await js(`(() => { const c = [...activeLeaf().chat.el.querySelectorAll('.ccv-askcard')].pop();
+      [...c.querySelectorAll('.ccv-askcard-btn')][1].click(); return true })()`);
+    await sleep(2500);
+    const after = await js(`(() => { const r = activeLeaf().chat.el;
+      const c = [...r.querySelectorAll('.ccv-askcard')].pop();
+      return JSON.stringify({ 끝남: c.querySelector('.ccv-askcard-done').textContent,
+        단추숨김: c.querySelector('.ccv-askcard-btns').classList.contains('hidden'),
+        답: r.textContent.includes('승인결과: allow 늘'),
+        상태: r.querySelector('.ccv-state').textContent }) })()`);
+    const af = JSON.parse(after || '{}');
+    ok('허락이 claude 에 그대로 전해진다 (규칙 제안까지)', af.답 === true, after);
+    ok('답한 카드는 단추를 치우고 결과만 남긴다',
+      af.단추숨김 === true && String(af.끝남).includes('허락'), after);
+    ok('답하고 나면 "승인 대기" 표시가 사라진다', !String(af.상태).includes('승인'), JSON.stringify(af.상태));
+
+    // 거절도 같은 길로 간다
+    await js(`(() => { const r = activeLeaf().chat.el;
+      r.querySelector('.ccv-input').value = '위험한 일 또 해줘';
+      r.querySelector('.ccv-send').click(); return true })()`);
+    await sleep(2500);
+    await js(`(() => { const c = [...activeLeaf().chat.el.querySelectorAll('.ccv-askcard')].pop();
+      const bs = [...c.querySelectorAll('.ccv-askcard-btn')]; bs[bs.length - 1].click(); return true })()`);
+    await sleep(2500);
+    const deny = await js(`(() => { const r = activeLeaf().chat.el;
+      const c = [...r.querySelectorAll('.ccv-askcard')].pop();
+      return JSON.stringify({ 답: r.textContent.includes('승인결과: deny'),
+        표시: c.querySelector('.ccv-askcard-done').textContent }) })()`);
+    const dn = JSON.parse(deny || '{}');
+    ok('거절도 그대로 전해진다', dn.답 === true && String(dn.표시).includes('거절'), deny);
+
+    /* -------------------------- 슬래시 명령 거들기 -------------------------- */
+    /*
+     * /model · /clear 같은 명령은 claude 가 알아서 처리한다(헤드리스에서도 된다).
+     * 어떤 명령이 있는지는 첫 인사 때 받아 두므로, "/" 를 치면 골라 넣을 수 있어야 한다.
+     */
+    await js(`(() => { const ta = activeLeaf().chat.el.querySelector('.ccv-input');
+      ta.value = '/mo'; ta.dispatchEvent(new Event('input')); return true })()`);
+    await sleep(300);
+    const sl = await js(`(() => { const r = activeLeaf().chat.el; const s = r.querySelector('.ccv-slash');
+      return JSON.stringify({ 보임: !s.classList.contains('hidden'),
+        줄: [...s.querySelectorAll('.ccv-slash-row')].map((b) => b.textContent) }) })()`);
+    const sj = JSON.parse(sl || '{}');
+    ok('"/" 를 치면 쓸 수 있는 명령이 뜬다',
+      sj.보임 === true && (sj.줄 || []).join(' ') === '/model', sl);
+
+    // Enter 로 고르면 입력창에 들어가고(보내지지 않는다) 목록은 닫힌다
+    await js(`(() => { const ta = activeLeaf().chat.el.querySelector('.ccv-input');
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true })()`);
+    await sleep(300);
+    const picked = await js(`(() => { const r = activeLeaf().chat.el;
+      return JSON.stringify({ 값: r.querySelector('.ccv-input').value,
+        닫힘: r.querySelector('.ccv-slash').classList.contains('hidden') }) })()`);
+    const pj = JSON.parse(picked || '{}');
+    ok('골라 넣으면 입력창에 들어가고 목록은 닫힌다',
+      pj.값 === '/model ' && pj.닫힘 === true, picked);
+    await js(`(() => { activeLeaf().chat.el.querySelector('.ccv-input').value = ''; return true })()`);
+
+    // 첫 인사(initialize) 로 받은 슬래시 명령 목록이 남아 있다
+    const rawOut = fs.existsSync(started.out) ? fs.readFileSync(started.out, 'utf8') : '';
+    ok('첫 인사로 쓸 수 있는 명령 목록을 받아 둔다',
+      rawOut.includes('"event":"ready"') && rawOut.includes('model'),
+      String(rawOut.includes('"event":"ready"')));
 
     // "터미널" 로 돌아가도 세션은 서버에서 계속 돈다
     await js(`(() => { const r = activeLeaf().chat.el;

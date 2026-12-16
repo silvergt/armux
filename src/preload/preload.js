@@ -38,6 +38,8 @@ contextBridge.exposeInMainWorld('armux', {
     agentList: (sessionId) => ipcRenderer.invoke('agent:list', { sessionId }),
     agentSend: (sessionId, id, text) => ipcRenderer.invoke('agent:send', { sessionId, id, text }),
     agentInterrupt: (sessionId, id) => ipcRenderer.invoke('agent:interrupt', { sessionId, id }),
+    // 권한 질문에 예·아니오로 답한다 (채팅의 승인 단추)
+    agentAnswer: (sessionId, id, ask) => ipcRenderer.invoke('agent:answer', { sessionId, id, ask }),
     agentStop: (sessionId, id) => ipcRenderer.invoke('agent:stop', { sessionId, id }),
     read: (payload) => ipcRenderer.invoke('claudechat:read', payload)
   },

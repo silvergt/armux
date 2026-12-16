@@ -212,8 +212,22 @@ window.ClaudeChat = (function () {
     work.appendChild(workRow);
 
     /* ------------------------------- 입력창 ------------------------------- */
+    /*
+     * 채팅에서 글을 보낼 수 있는 것은 armux 세션(✳)뿐이다.
+     *
+     * 터미널에 붙어 보는 모드(tmux 의 claude 화면을 읽어 옮겨 주는 쪽)에서는 입력창을
+     * 두지 않는다. 그 모드에서 글을 보내려면 결국 터미널 입력칸에 키를 쳐 넣어야 하는데,
+     * 화면은 글이 아니라 그림이라 지금 거기에 무엇이 들어 있는지 정확히 알 수 없다.
+     * 그 탓에 잘린 글이 가거나 같은 말이 두 번 올라가는 일이 되풀이됐다. 그래서
+     * "보려면 채팅, 쓰려면 터미널" 로 나눈다 — 글 주입이 아예 없으니 입력 버그도 없다.
+     * (승인 선택·멈춤처럼 키 하나짜리는 글이 아니므로 그대로 둔다)
+     */
+    const canType = typeof opts.send === 'function';
+    // "/" 로 시작할 때 뜨는 명령 목록 (입력창 바로 위)
+    const slash = document.createElement('div');
+    slash.className = 'ccv-slash hidden';
     const foot = document.createElement('div');
-    foot.className = 'ccv-foot';
+    foot.className = canType ? 'ccv-foot' : 'ccv-foot ccv-foot-read';
     const ta = document.createElement('textarea');
     ta.className = 'ccv-input';
     ta.rows = 1;
@@ -230,10 +244,22 @@ window.ClaudeChat = (function () {
     const send = document.createElement('button');
     send.className = 'ccv-send';
     send.textContent = '전송';
-    foot.append(ta, stop, send);
+
+    // 붙어 보기 모드의 아래줄 — 입력창 대신 "터미널에서 쓰세요" 안내 한 줄
+    const readNote = document.createElement('span');
+    readNote.className = 'ccv-readnote';
+    readNote.textContent = '읽기 전용 · 글은 터미널 화면에서 씁니다';
+    const readBtn = document.createElement('button');
+    readBtn.className = 'ccv-readbtn';
+    readBtn.textContent = '터미널에서 쓰기';
+    readBtn.title = '터미널 화면으로 돌아갑니다 (Esc)';
+    readBtn.addEventListener('click', () => backToTerminal());
+
+    if (canType) foot.append(ta, stop, send);
+    else foot.append(readNote, stop, readBtn);
 
     log.appendChild(work); // 대화의 맨 끝 (새 글이 오면 다시 끝으로 옮긴다)
-    root.append(head, log, newBtn, jump, ask, foot);
+    root.append(head, log, newBtn, jump, ask, slash, foot);
 
     /* ------------------------------- 상태 -------------------------------- */
     let file = null;
@@ -259,6 +285,18 @@ window.ClaudeChat = (function () {
     const seen = new Set();
     const pendingThinking = []; // 감춰 둔 "생각만 있는 메시지" (보기를 켜면 그때 그린다)
     const openTools = new Set(); // 펼쳐 둔 도구 호출
+    /*
+     * 권한 질문의 답 (request_id → { ok, always }).
+     * 화면을 다시 그려도 "이미 답한 질문" 이 다시 단추로 되살아나지 않게 들고 있는다.
+     */
+    const asksAnswered = new Map();
+    let asksOpen = 0; // 아직 답하지 않은 질문 수 (있으면 세션이 우리를 기다리는 중이다)
+    /*
+     * 이 서버에서 쓸 수 있는 슬래시 명령 (/model · /clear …).
+     * 세션이 뜰 때 claude 가 첫 인사의 답으로 알려 준다 — 우리가 지어내지 않는다.
+     * 슬래시 명령 자체는 claude 가 알아서 처리하므로, 우리는 거들어 주기만 하면 된다.
+     */
+    let slashCmds = [];
 
     btnThink.addEventListener('click', () => {
       showThinking = !showThinking;
@@ -279,6 +317,7 @@ window.ClaudeChat = (function () {
       log.appendChild(more); // "이전 대화 더 보기" 는 늘 맨 위에
       seen.clear();
       pendingThinking.length = 0;
+      asksOpen = 0; // 질문 카드도 다시 센다 (답한 것은 asksAnswered 가 기억한다)
       mainCtx.last = null;
       mainCtx.group = null;
       for (const it of all) addItem(it);
@@ -520,6 +559,124 @@ window.ClaudeChat = (function () {
       return fresh;
     }
 
+    /* ----------------------------- 권한 질문 ------------------------------ */
+    /*
+     * armux 세션에서 claude 가 "이 도구를 써도 되느냐" 고 물으면 그 자리에 카드를
+     * 띄운다. 답하기 전까지 세션은 우리를 기다리므로, 묻는 내용(무슨 도구를 · 무엇에)
+     * 과 단추를 함께 보여 준다.
+     *
+     * "다음부터 묻지 않기" 는 우리가 규칙을 지어내지 않는다 — claude 가 질문과 함께
+     * 보내 준 규칙 제안(suggestions)을 그대로 돌려보낸다.
+     */
+    function addAsk(host, q) {
+      const card = document.createElement('div');
+      card.className = 'ccv-msg ccv-assistant ccv-askcard';
+      card.dataset.ask = q.id;
+
+      const row = document.createElement('div');
+      row.className = 'ccv-askcard-head';
+      row.innerHTML = '<span class="ccv-askcard-ico">⚠</span>';
+      const t = document.createElement('span');
+      t.className = 'ccv-askcard-t';
+      t.textContent = `${q.tool} 사용을 허락할까요?`;
+      row.appendChild(t);
+      card.appendChild(row);
+
+      if (q.sum) {
+        const sum = document.createElement('div');
+        sum.className = 'ccv-askcard-sum';
+        sum.textContent = q.sum;
+        card.appendChild(sum);
+      }
+      if (q.why && q.why !== q.sum) {
+        const why = document.createElement('div');
+        why.className = 'ccv-askcard-why';
+        why.textContent = q.why;
+        card.appendChild(why);
+      }
+      if (q.detail) {
+        const more = document.createElement('details');
+        more.className = 'ccv-askcard-more';
+        const sm = document.createElement('summary');
+        sm.textContent = '무엇을 넘기는지 보기';
+        const pre = document.createElement('pre');
+        pre.textContent = q.detail;
+        more.append(sm, pre);
+        card.appendChild(more);
+      }
+
+      const btns = document.createElement('div');
+      btns.className = 'ccv-askcard-btns';
+      const done = document.createElement('div');
+      done.className = 'ccv-askcard-done hidden';
+      card.append(btns, done);
+
+      /** 답을 보내고(또는 이미 받은 답을 비추고) 단추를 치운다 */
+      const settle = (ok, always, mine) => {
+        asksAnswered.set(q.id, { ok, always });
+        btns.classList.add('hidden');
+        done.classList.remove('hidden');
+        done.textContent = ok
+          ? always ? '✓ 허락함 · 다음부터 묻지 않습니다' : '✓ 허락함'
+          : '⨯ 거절함';
+        card.classList.toggle('ccv-askcard-no', !ok);
+        if (mine && opts.answer) {
+          opts.answer({ requestId: q.id, ok, always, suggestions: q.suggestions || [] });
+          streamBusy = true; // 답했으니 다시 일하기 시작한다
+        }
+        if (mine) {
+          asksOpen = Math.max(0, asksOpen - 1);
+          updateState();
+        }
+      };
+
+      const mk = (label, ok, always, cls) => {
+        const b = document.createElement('button');
+        b.className = `ccv-askcard-btn${cls ? ' ' + cls : ''}`;
+        b.textContent = label;
+        b.addEventListener('click', () => settle(ok, always, true));
+        return b;
+      };
+      if (opts.answer) {
+        btns.append(mk('예, 이번만', true, false, 'ccv-askcard-yes'));
+        if ((q.suggestions || []).length) btns.append(mk('예, 다음부터 묻지 않기', true, true));
+        btns.append(mk('아니요', false, false));
+      } else {
+        // 답할 길이 없는 화면(붙어 보기)에서는 사실만 알려 준다
+        btns.classList.add('hidden');
+        done.classList.remove('hidden');
+        done.textContent = '터미널에서 답해 주세요';
+      }
+
+      host.appendChild(card);
+      const already = asksAnswered.get(q.id);
+      if (already) settle(already.ok, already.always, false);
+      else asksOpen += 1;
+      updateState();
+      return card;
+    }
+
+    /** 다른 곳(또는 아까 우리)에서 답한 질문의 카드를 닫는다 */
+    function markAnswered(ans) {
+      if (!ans || !ans.id) return;
+      const had = asksAnswered.has(ans.id);
+      asksAnswered.set(ans.id, { ok: ans.ok, always: ans.always });
+      const card = log.querySelector(`.ccv-askcard[data-ask="${CSS.escape(ans.id)}"]`);
+      if (card && !card.classList.contains('ccv-askcard-settled')) {
+        card.classList.add('ccv-askcard-settled');
+        const btns = card.querySelector('.ccv-askcard-btns');
+        const done = card.querySelector('.ccv-askcard-done');
+        if (btns) btns.classList.add('hidden');
+        if (done) {
+          done.classList.remove('hidden');
+          done.textContent = ans.ok ? (ans.always ? '✓ 허락함 · 다음부터 묻지 않습니다' : '✓ 허락함') : '⨯ 거절함';
+        }
+        card.classList.toggle('ccv-askcard-no', !ans.ok);
+      }
+      if (!had) asksOpen = Math.max(0, asksOpen - 1);
+      updateState();
+    }
+
     function addItem(it, into, ref) {
       const host = into || log;
       const ctx = ref || mainCtx;
@@ -530,8 +687,30 @@ window.ClaudeChat = (function () {
        * (그릴 것이 없는 줄이므로 아래 판정들보다 먼저 가른다. blocks 가 비면
        *  "생각만 있는 메시지" 로 잘못 읽혀 그대로 사라진다)
        */
+      if (it.role === 'ask') {
+        ctx.group = null;
+        ctx.last = 'ask';
+        addAsk(host, it.ask || {});
+        return;
+      }
       if (it.role === 'meta') {
+        if (it.meta === 'ready') {
+          if (Array.isArray(it.commands) && it.commands.length) slashCmds = it.commands;
+          return;
+        }
+        if (it.meta === 'answered') {
+          markAnswered(it.answer);
+          return;
+        }
         if (it.meta === 'end' || it.meta === 'exited' || it.meta === 'error') {
+          /*
+           * armux 세션은 턴이 끝날 때 든 토큰·비용을 숫자로 알려 준다
+           * (붙어 보기 쪽은 화면의 상태줄에서 읽은 값을 쓴다).
+           */
+          if (it.meta === 'end') {
+            if (it.tokens) turnTokens = `${Math.round(it.tokens / 100) / 10}k 토큰`;
+            if (it.cost) turnCost = Number(it.cost);
+          }
           streamBusy = false;
           updateState();
         }
@@ -683,6 +862,8 @@ window.ClaudeChat = (function () {
       items = [];
       seen.clear();
       pendingThinking.length = 0;
+      asksOpen = 0;
+      asksAnswered.clear(); // 다른 대화로 갈아탔다
       mainCtx.last = null;
       mainCtx.group = null;
       log.innerHTML = '';
@@ -694,7 +875,6 @@ window.ClaudeChat = (function () {
     let inFlight = false;
     let resolvedAt = 0; // 마지막으로 "어느 대화인가" 를 서버에 물어본 시각
     let gone = false; // 이 판의 대화가 다른 세션으로 넘어갔는데 그 기록이 없는 상태
-    let hint = ''; // 터미널 입력칸에 흐리게 떠 있는 추천 문구 (회색 안내로만 쓴다)
     let streamBusy = false; // armux 세션: 보낸 뒤 "끝남" 줄이 올 때까지 작업 중
     let notAgentSince = 0; // 화면에서 Claude 가 사라진 시각 (조금 기다렸다 터미널로 돌아간다)
     let sawAgent = false; // 이 채팅이 열린 뒤 Claude 화면을 한 번이라도 봤는가
@@ -824,7 +1004,9 @@ window.ClaudeChat = (function () {
           const name = String(file || '').split('/').pop();
           empty.textContent = gone
             ? `이 대화는 다른 세션으로 이어졌는데, 그 기록 파일이 남아 있지 않습니다. (${name})`
-            : `이 대화에는 아직 주고받은 말이 없습니다. (${name})`;
+            : canType
+              ? '새 Claude 세션입니다. 아래에 무엇부터 할지 적어 보세요.'
+              : `이 대화에는 아직 주고받은 말이 없습니다. (${name})`;
         }
         if (res && typeof res.nextOffset === 'number') offset = res.nextOffset;
         if (first) {
@@ -894,18 +1076,27 @@ window.ClaudeChat = (function () {
 
     function updateState() {
       const busy = streamBusy || (opts.isBusy && opts.isBusy());
-      const waiting = opts.isWaiting && opts.isWaiting();
+      // 승인을 기다리는 중 — 화면에서 읽었거나(붙어 보기), 카드로 띄운 질문(세션)이거나
+      const waiting = Boolean((opts.isWaiting && opts.isWaiting()) || asksOpen > 0);
       // 머리줄: 무엇이 답하고 있는지(모델)와, 글을 보낼 수 있는 상태인지
       const mn = modelName(lastModel);
       title.textContent = mn ? `Claude Code · ${mn}` : 'Claude Code';
       const ready = !opts.isReady || opts.isReady();
-      ta.disabled = !ready;
-      send.disabled = !ready;
-      ta.placeholder = !ready
-        ? '터미널이 연결되어 있지 않아 보낼 수 없습니다'
-        : hint || '메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈)';
+      if (canType) {
+        ta.disabled = !ready;
+        send.disabled = !ready;
+        ta.placeholder = !ready
+          ? '연결이 끊겨 보낼 수 없습니다'
+          : '메시지 입력 (Enter 전송 · Shift+Enter 줄바꿈 · / 로 명령)';
+      } else {
+        readNote.textContent = ready
+          ? '읽기 전용 · 글은 터미널 화면에서 씁니다'
+          : '연결이 끊겼습니다 · 다시 이어지면 계속 볼 수 있습니다';
+        readBtn.disabled = !ready;
+      }
       foot.classList.toggle('ccv-off', !ready);
-      syncAsk(waiting);
+      // 키로 답하는 승인 줄은 붙어 보기 모드만 쓴다 (세션은 카드의 단추로 답한다)
+      syncAsk(waiting && !canType);
       const live = syncWorking(busy); // 지금 정말 일하는 중인가 (상태줄까지 보고 판단한 값)
       stop.classList.toggle('hidden', !live); // 돌고 있을 때만 멈춤 단추
       /*
@@ -913,7 +1104,8 @@ window.ClaudeChat = (function () {
        * 둘 다 보이면 같은 말이 두 번 뜬다 (웹 Claude 에는 머리줄 표시가 없다).
        */
       jump.classList.toggle('hidden', !log.querySelector('.ccv-msg.ccv-user'));
-      if (waiting) setState('응답 대기 중', 'wait');
+      if (asksOpen > 0) setState('승인을 기다립니다', 'wait');
+      else if (waiting) setState('응답 대기 중', 'wait');
       else if (live && !workInView()) setState('작업 중…', 'busy');
       else setState('', '');
     }
@@ -939,6 +1131,7 @@ window.ClaudeChat = (function () {
     let turnStart = 0; // 지금 턴이 시작한 시각
     let turnTokens = ''; // 마지막으로 본 상태줄의 토큰 표시
     let lastResult = null; // { kind: 'done' | 'cancel', ms, tokens }
+    let turnCost = 0; // 이 세션에 지금까지 든 돈 (claude 가 알려 준 누적값)
 
     const fmtSpan = (ms) => {
       const sec = Math.max(1, Math.round(ms / 1000));
@@ -992,7 +1185,11 @@ window.ClaudeChat = (function () {
       work.classList.toggle('ccv-cancel', lastResult.kind === 'cancel');
       const span = fmtSpan(lastResult.ms);
       const tok = lastResult.tokens ? ` · ${lastResult.tokens}` : '';
-      workText.textContent = lastResult.kind === 'done' ? `✓ 완료 · ${span}${tok}` : `⨯ 중단됨 · ${span}${tok}`;
+      // 비용은 세션 누적값이라 "누적" 이라고 적는다 (이 턴에 든 돈이 아니다)
+      const won = turnCost ? ` · 누적 $${turnCost < 0.1 ? turnCost.toFixed(3) : turnCost.toFixed(2)}` : '';
+      workText.textContent = lastResult.kind === 'done'
+        ? `✓ 완료 · ${span}${tok}${won}`
+        : `⨯ 중단됨 · ${span}${tok}${won}`;
       after();
       return false;
     }
@@ -1000,17 +1197,15 @@ window.ClaudeChat = (function () {
     /* -------------------------------- 보내기 ------------------------------- */
 
     function sendText() {
+      if (!canType) return; // 붙어 보기 모드는 읽기 전용이다
       const text = ta.value;
       if (!text.trim()) return;
       ta.value = '';
       ta.style.height = '';
-      if (opts.send) {
-        // armux 세션: 터미널에 치는 것이 아니라 그 세션으로 한 줄을 보낸다
-        streamBusy = true;
-        opts.send(text);
-      } else {
-        opts.write(typeKeys(text) + '\r');
-      }
+      slash.classList.add('hidden');
+      // armux 세션: 터미널에 키를 치는 것이 아니라 그 세션으로 한 줄을 보낸다
+      streamBusy = true;
+      opts.send(text);
       lastChangeAt = Date.now(); // 방금 보냈으니 한동안 자주 들여다본다
       reschedule();
       setTimeout(tick, 350);
@@ -1027,7 +1222,26 @@ window.ClaudeChat = (function () {
      */
     let prefixUntil = 0;
     const CTRL_WORD = /^[a-zA-Z[\]\\^_]$/;
-    ta.addEventListener('keydown', (e) => {
+    /*
+     * 입력창이 없는 읽기 전용 모드에서도 단축키는 통해야 하므로, 그때는 화면 자체가
+     * 키를 받는다 (root.tabIndex = -1 → focus() 로만 손이 간다).
+     */
+    const keyTarget = canType ? ta : root;
+    if (!canType) {
+      root.tabIndex = -1;
+      /*
+       * 아무 데도 손이 가 있지 않으면 키가 화면까지 오지 않는다. 읽기 전용 모드에서는
+       * 글칸을 누를 일이 없으므로, 화면을 누르면 화면 자신에게 손을 돌려 둔다
+       * (그래야 Ctrl+B 같은 tmux 단축키가 계속 통한다. 글 고르기는 방해하지 않는다).
+       */
+      root.addEventListener('mouseup', () => {
+        const sel = window.getSelection && String(window.getSelection());
+        if (sel) return; // 글을 고르는 중이면 그대로 둔다
+        if (root.contains(document.activeElement) && document.activeElement !== document.body) return;
+        try { root.focus({ preventScroll: true }); } catch (e) { root.focus(); }
+      });
+    }
+    keyTarget.addEventListener('keydown', (e) => {
       const now = Date.now();
       // 앞키를 막 눌렀으면 다음 키 하나는 tmux 몫이다
       if (now < prefixUntil && !e.metaKey && !e.altKey) {
@@ -1066,21 +1280,86 @@ window.ClaudeChat = (function () {
         setTimeout(updateState, 1500);
       }
     }, true);
-    ta.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+    /* ------------------------- 슬래시 명령 거들기 -------------------------- */
+    /*
+     * /model · /clear 같은 명령은 claude 가 알아서 처리한다 (우리는 글을 그대로
+     * 넘길 뿐이다). 다만 어떤 명령이 있는지는 세션이 뜰 때 받아 두었으므로,
+     * "/" 로 시작하면 그 목록에서 골라 넣게 거들어 준다.
+     */
+    let slashPick = 0; // 지금 짚고 있는 줄
+    function slashMatches() {
+      const m = /^\/([^\s]*)$/.exec(ta.value || '');
+      if (!m || !slashCmds.length) return [];
+      const q = m[1].toLowerCase();
+      return slashCmds.filter((n) => n.toLowerCase().startsWith(q)).slice(0, 8);
+    }
+    function syncSlash() {
+      const list = canType ? slashMatches() : [];
+      slash.innerHTML = '';
+      slash.classList.toggle('hidden', !list.length);
+      if (!list.length) return;
+      if (slashPick >= list.length) slashPick = 0;
+      list.forEach((name, i) => {
+        const b = document.createElement('button');
+        b.className = `ccv-slash-row${i === slashPick ? ' on' : ''}`;
+        b.textContent = `/${name}`;
+        b.addEventListener('click', () => takeSlash(name));
+        slash.appendChild(b);
+      });
+    }
+    /** 고른 명령을 입력창에 넣는다 (보내지는 않는다 — 뒤에 말을 더 붙일 수 있다) */
+    function takeSlash(name) {
+      ta.value = `/${name} `;
+      slash.classList.add('hidden');
+      ta.focus();
+      autosize();
+    }
+
+    keyTarget.addEventListener('keydown', (e) => {
+      // 슬래시 목록이 떠 있으면 위·아래·Tab·Enter 는 그 목록의 것이다
+      const open = canType && !slash.classList.contains('hidden');
+      if (open && ['ArrowUp', 'ArrowDown', 'Tab'].includes(e.key)) {
+        e.preventDefault();
+        const list = slashMatches();
+        if (!list.length) return;
+        slashPick = e.key === 'ArrowUp'
+          ? (slashPick - 1 + list.length) % list.length
+          : (slashPick + 1) % list.length;
+        syncSlash();
+        return;
+      }
+      if (open && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+        const list = slashMatches();
+        if (list.length) {
+          e.preventDefault();
+          takeSlash(list[slashPick] || list[0]);
+          return;
+        }
+      }
+      if (open && e.key === 'Escape') {
+        e.preventDefault();
+        slash.classList.add('hidden');
+        return;
+      }
+      if (canType && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
         e.preventDefault();
         sendText();
       }
       if (e.key === 'Escape') {
         e.preventDefault();
-        opts.write('\x1b'); // 작업 끊기
+        if (opts.interrupt) opts.interrupt();
+        else opts.write('\x1b'); // 작업 끊기
       }
     });
     const autosize = () => {
       ta.style.height = 'auto';
       ta.style.height = `${Math.min(160, ta.scrollHeight)}px`;
     };
-    ta.addEventListener('input', autosize);
+    ta.addEventListener('input', () => {
+      autosize();
+      slashPick = 0;
+      syncSlash();
+    });
 
     /* ----------------------- 파일·그림 붙여넣기 ---------------------------- */
     /*
@@ -1150,7 +1429,7 @@ window.ClaudeChat = (function () {
     root.addEventListener('drop', (e) => {
       root.classList.remove('ccv-dragging');
       const files = pathsFrom(e.dataTransfer && e.dataTransfer.files);
-      if (!files.length || !opts.attachFiles) return;
+      if (!canType || !files.length || !opts.attachFiles) return; // 적을 입력창이 없으면 그만
       e.preventDefault();
       e.stopPropagation();
       setState('파일을 올리는 중…', '');
@@ -1161,72 +1440,16 @@ window.ClaudeChat = (function () {
       });
     });
 
-    /* --------------------- 터미널 입력칸과의 관계 --------------------------- */
+    /* --------------------- 터미널 화면에서 읽는 것 --------------------------- */
     /*
-     * 규칙은 하나다. **채팅 입력창이 유일한 주인이다.**
+     * 이 채팅은 터미널에 **글을 쳐 넣지 않는다.** 화면은 글이 아니라 그림이라,
+     * 접히거나 잘린 글을 다시 글로 되돌리면 꼭 어딘가 어긋났다 (앞부분만 보내지거나
+     * 같은 말이 두 번 올라가는 버그의 뿌리였다). 그래서 글을 보내는 길은 하나뿐이다 —
+     * armux 세션(✳)으로 한 줄을 그대로 건네는 것.
      *
-     * 예전에는 터미널 화면에서 읽은 글을 채팅 입력창에 비추고, 보낼 때는 그 글과
-     * 견주어 "모자란 만큼만" 쳐 넣었다. 화면은 글이 아니라 그림이라, 길어서 접히거나
-     * 잘리거나 붙여넣기가 한 줄로 접힌 경우 우리가 읽은 글이 실제와 달랐다. 그래서
-     *   - 잘린 글이 입력창에 들어와 그대로 전송되고(앞부분만 간 메시지),
-     *   - 사람이 다시 제대로 써서 보내면 비슷한 말이 두 번 올라갔다.
-     *
-     * 이제 화면에서 읽은 글은 "보낼 글" 로 쓰지 않는다. 보낼 때는
-     *   Ctrl+U(입력칸 비우기) → 글 전체 → Enter
-     * 순으로 보낸다. 터미널에 뭐가 남아 있든 우리가 보낸 글 그대로 한 번만 들어간다.
-     *
-     * 화면에서 읽는 것은 두 가지뿐이다.
-     *   - 흐린 추천 문구(placeholder 로만 비친다)
-     *   - 승인 질문·선택지인지 (그때는 아예 건드리지 않는다)
+     * 화면에서 읽는 것은 "지금 승인 질문이 떠 있는가" 와 "선택지가 무엇인가" 뿐이고,
+     * 거기에 보내는 것도 키 하나(1 · 2 · Esc)다.
      */
-    let composing = false; // 한글 조합 중
-
-    const CHOICE_LIKE = /^\s*[\u276f>]?\s*\d+[.)]\s+\S/m;
-
-    function termDraft() {
-      if (opts.isWaiting && opts.isWaiting()) return null; // 승인 대기 중
-      // tmux 가 화면을 덮고 있거나(창 고르기 등) Claude 화면이 아니면 손대지 않는다
-      if (opts.isAgentScreen && !opts.isAgentScreen()) return null;
-      const d = opts.draft && opts.draft();
-      if (!d || typeof d.text !== 'string') return null;
-      if (CHOICE_LIKE.test(d.text)) return null; // 선택지 목록이다
-      return d;
-    }
-
-    ta.addEventListener('compositionstart', () => { composing = true; });
-    ta.addEventListener('compositionend', () => { composing = false; });
-
-    /** 터미널 입력칸을 비우고 이 글을 치는 키 (Ctrl+U → 글) */
-    function typeKeys(text) {
-      return '\x15' + rawKeys(text); // \x15 = Ctrl+U, 입력칸 비우기
-    }
-
-    /** 채팅에 쓰던 글을 터미널 입력칸으로 옮긴다 (보내지는 않는다) */
-    function pushDraft() {
-      if (dead || composing) return;
-      if (!opts.isReady || !opts.isReady()) return;
-      if (!termDraft()) return; // 지금 화면이 Claude 가 아니면 그만둔다
-      if (!ta.value) return;
-      opts.write(typeKeys(ta.value));
-    }
-
-    /** 터미널 입력칸에 흐리게 떠 있는 추천 문구만 받아 온다 (글은 가져오지 않는다) */
-    function pullHint() {
-      if (dead) return;
-      const d = termDraft();
-      const next = (d && d.hint) || '';
-      if (hint !== next) {
-        hint = next;
-        updateState();
-      }
-    }
-
-    /** 글 하나를 그대로 치는 키 (여러 줄은 붙여넣기로 감싼다) */
-    function rawKeys(text) {
-      if (!text) return '';
-      return text.includes('\n') ? `\x1b[200~${text}\x1b[201~` : text;
-    }
-
     /*
      * 다시 볼 간격은 상황에 맞춘다.
      * 조용할 때까지 1.2초마다 두드리면, 원격 서버에 그만큼 명령을 계속 보내는 셈이다.
@@ -1250,7 +1473,6 @@ window.ClaudeChat = (function () {
     const workTimer = setInterval(() => {
       if (!root.isConnected || root.offsetParent === null) return; // 가려져 있으면 쉰다
       updateState();
-      pullHint(); // 터미널에 떠 있는 추천 문구만 회색 안내로
       leaveIfNotAgent(); // 터미널이 Claude 를 벗어났으면 따라 나간다
     }, 400);
 
@@ -1260,14 +1482,8 @@ window.ClaudeChat = (function () {
      * 이지만, 지금 보고 있는 화면이 Claude 가 아니면 채팅만 떠 있어 봐야 소용없다.
      * 한두 프레임 다시 그리는 사이를 넘기려고 잠깐(1.2초) 기다렸다 나간다.
      */
-    /*
-     * 터미널 화면으로 돌아간다. 쓰던 글은 터미널 입력칸으로 옮겨 준다 —
-     * 채팅에 쓰다 말고 돌아갔는데 그 글이 사라지면 안 되기 때문이다.
-     */
-    function backToTerminal(keepDraft) {
-      if (keepDraft !== false) {
-        try { pushDraft(); } catch (e) { /* 못 옮겨도 화면은 넘어간다 */ }
-      }
+    /** 터미널 화면으로 돌아간다 (채팅은 덮개일 뿐, 그 아래 터미널은 그대로다) */
+    function backToTerminal() {
       if (opts.onBackToTerminal) opts.onBackToTerminal();
     }
 
@@ -1286,13 +1502,13 @@ window.ClaudeChat = (function () {
       }
       if (Date.now() - notAgentSince < 1200) return;
       notAgentSince = 0;
-      backToTerminal(false); // 지금 화면은 Claude 가 아니다 — 글을 밀어 넣지 않는다
+      backToTerminal(); // 지금 화면은 Claude 가 아니다
     }
     tick();
 
     return {
       el: root,
-      focus: () => ta.focus(),
+      focus: () => (canType ? ta : root).focus(),
       refresh: () => tick(),
       sync: () => updateState(),
       dispose: () => {
