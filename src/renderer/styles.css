@@ -3027,6 +3027,35 @@ body.is-mac #mac-spacer {
 }
 
 /* 판 크기 조절 드래그 중 전체 화면 덮개 (webview 가 마우스 이벤트를 삼키는 것 방지) */
+/*
+ * 떠 있는 것들은 "창 끌기" 영역에서 반드시 빼 준다.
+ *
+ * 맨 위 두 줄(#menubar · #topbar)은 -webkit-app-region: drag 다 — 빈 자리를 잡아 창을
+ * 옮기라고. 그런데 **윈도우에서는 끌기 영역이 마우스 입력을 통째로 가져간다**(OS 가
+ * 제목 줄로 보고 처리한다). 그 위에 덮여 뜬 메뉴·창은 눈에는 보이는데 눌리지 않는다.
+ * 자식이라고 저절로 빠지지 않는다 — 덮는 쪽이 no-drag 라고 직접 말해야 그만큼 빠진다.
+ *
+ * 실제로 "정보 ▸ 설정" 이 윈도우에서 먹지 않았다. 드롭다운이 y=31 에서 열리는데
+ * 첫 항목(설정)이 36~67 로 #topbar(34~72) 안에 통째로 들어가 OS 가 먹어 버렸다.
+ * (아래 두 번째 항목부터는 띠를 벗어나서 눌렸다 — 그래서 "설정만" 안 됐다)
+ */
+.dropdown,
+.ex-menu,
+#settings,
+#about-backdrop,
+#update-backdrop,
+#help-backdrop,
+#modal-backdrop,
+.port-ask-back,
+#findbar,
+.ai-pop,
+.qm-pop,
+.pomo-pop,
+.notes-editor,
+.drag-shield {
+  -webkit-app-region: no-drag;
+}
+
 .drag-shield {
   position: fixed;
   inset: 0;

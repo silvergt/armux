@@ -33,7 +33,8 @@
     "test:chatpick": "electron scripts/test-chatpick.js",
     "test:spinner": "electron scripts/test-spinner.js",
     "test:agentsession": "electron scripts/test-agentsession.js",
-    "test:chatcases": "electron scripts/test-chatcases.js"
+    "test:chatcases": "electron scripts/test-chatcases.js",
+    "test:settings": "electron scripts/test-settings.js"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
