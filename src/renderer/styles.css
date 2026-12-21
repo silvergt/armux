@@ -3028,6 +3028,18 @@ body.is-mac #mac-spacer {
 
 /* 판 크기 조절 드래그 중 전체 화면 덮개 (webview 가 마우스 이벤트를 삼키는 것 방지) */
 /*
+ * 떠 있는 것이 있는 동안에는 창 끌기 자체를 끈다.
+ *
+ * 아래 no-drag 만으로는 모자랐다 — 윈도우에서는 끌기 영역이 마우스 입력을 통째로
+ * 가져가는데, 띄운 뒤에 그 영역이 다시 계산되지 않는 경우가 있어 메뉴가 눌리지 않았다.
+ * 그래서 메뉴·창이 떠 있으면 body.drag-off 가 붙고, 그동안 맨 위 두 줄은 끌 수 없다.
+ */
+body.drag-off #menubar,
+body.drag-off #topbar {
+  -webkit-app-region: no-drag;
+}
+
+/*
  * 떠 있는 것들은 "창 끌기" 영역에서 반드시 빼 준다.
  *
  * 맨 위 두 줄(#menubar · #topbar)은 -webkit-app-region: drag 다 — 빈 자리를 잡아 창을

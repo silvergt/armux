@@ -4181,7 +4181,7 @@ const APP_MENUS = [
   {
     label: '정보',
     items: [
-      ['설정', '', () => openSettings()],
+      ['설정', `${MOD}+,`, () => openSettings()],
       ['-'],
       ['버전', '', () => openAbout()],
       ['업데이트', '', () => openUpdate()]
@@ -4223,12 +4223,51 @@ function renderMenuBar() {
   });
 }
 
+/*
+ * 윈도우에서 "떠 있는 것" 이 눌리지 않던 문제.
+ *
+ * 맨 위 두 줄(#menubar · #topbar)은 창을 잡아 옮기는 영역(-webkit-app-region: drag)인데,
+ * 윈도우에서는 그 영역이 마우스 입력을 통째로 가져간다(OS 가 제목 줄로 보고 처리한다).
+ * 그 위로 덮여 뜨는 메뉴·창은 보이는데 눌리지 않는다 — 메뉴의 첫 항목("설정")이 딱
+ * 그 자리였다.
+ *
+ * 덮는 쪽에 no-drag 를 주는 것만으로는 모자랐다(띄운 뒤에 영역이 다시 계산되지 않는
+ * 경우가 있다). 그래서 **떠 있는 것이 하나라도 있으면 끌기 자체를 끈다.** 그동안 창을
+ * 끌 수 없지만 메뉴가 열려 있는 짧은 동안이고, 눌리지 않는 쪽이 훨씬 나쁘다.
+ */
+const POPUP_SELECTORS = [
+  '#menu-dropdown', '.ex-menu', '#settings', '#about-backdrop', '#update-backdrop',
+  '#help-backdrop', '#modal-backdrop', '.port-ask-back', '.pomo-pop', '.ai-pop', '.qm-pop'
+];
+
+function anyPopupOpen() {
+  for (const sel of POPUP_SELECTORS) {
+    for (const el of document.querySelectorAll(sel)) {
+      if (el.classList.contains('hidden')) continue;
+      /*
+       * offsetParent 로 보면 안 된다 — 떠 있는 것들은 position: fixed 라 그 값이 늘
+       * null 이다(그래서 "안 떠 있다" 로 잘못 읽혔다). 실제로 그려지는지로 본다.
+       */
+      const cs = getComputedStyle(el);
+      if (cs.display !== 'none' && cs.visibility !== 'hidden' && el.getClientRects().length) return true;
+    }
+  }
+  return false;
+}
+
+function syncDragLock() {
+  document.body.classList.toggle('drag-off', anyPopupOpen());
+}
+// 여는 자리마다 부르지만, 빠뜨린 길이 있어도 곧 맞춰지도록 한 번 더 본다
+setInterval(syncDragLock, 500);
+
 function toggleAppMenu(index, button) {
   openMenuIndex = index;
   for (const [i, b] of [...menuButtons.children].entries()) b.classList.toggle('active', i === index);
 
   if (index < 0) {
     menuDropdown.classList.add('hidden');
+    syncDragLock();
     return;
   }
 
@@ -4250,10 +4289,29 @@ function toggleAppMenu(index, button) {
     // 단축키도 함수면 열 때마다 계산한다 (설정에서 바꾼 키가 바로 보이게)
     key.textContent = (typeof accel === 'function' ? accel() : accel) || '';
     b.append(name, key);
-    b.addEventListener('click', () => {
+    /*
+     * 항목을 누르면 "무슨 일이 일어나는지" 가 반드시 눈에 보여야 한다.
+     * 예전에는 손이 닿지 않거나(윈도우의 창 끌기 영역) 하는 일이 걸리면 아무 일도
+     * 일어나지 않아, 쓰는 쪽에서는 "버튼이 안 눌린다" 로만 보였다.
+     */
+    const run = () => {
       toggleAppMenu(-1);
-      fn();
-    });
+      try {
+        fn();
+      } catch (err) {
+        console.error('메뉴 항목을 처리하다 걸렸습니다', err);
+        el.statusLeft.textContent = `"${name.textContent}" 를 처리하다 걸렸습니다: ${String((err && err.message) || err)}`;
+      }
+    };
+    // 눌림은 click 으로 받되, click 이 오지 않는 환경을 대비해 mouseup 도 본다
+    let ran = 0;
+    const once = () => {
+      if (Date.now() - ran < 400) return;
+      ran = Date.now();
+      run();
+    };
+    b.addEventListener('click', once);
+    b.addEventListener('mouseup', once);
     menuDropdown.appendChild(b);
   }
 
@@ -4262,11 +4320,30 @@ function toggleAppMenu(index, button) {
   menuDropdown.style.left = `${Math.round(r.left)}px`;
   menuDropdown.style.top = `${Math.round(r.bottom + 2)}px`;
   menuDropdown.style.right = 'auto';
+  syncDragLock(); // 떠 있는 동안에는 창 끌기를 끈다 (윈도우에서 클릭을 먹는다)
 }
 
 document.addEventListener('click', () => toggleAppMenu(-1));
 window.addEventListener('blur', () => toggleAppMenu(-1));
 renderMenuBar();
+
+/*
+ * 메뉴 줄 왼쪽의 이름 옆에 판 번호를 적어 둔다.
+ * "고쳤다는데 그대로예요" 가 올 때, 지금 돌고 있는 것이 어느 판인지 바로 볼 수 있어야 한다
+ * (정보 ▸ 버전 은 메뉴를 열어야 보인다).
+ */
+(async () => {
+  try {
+    const info = await api.app.info();
+    const nameEl = document.getElementById('app-name');
+    if (info && info.version && nameEl) {
+      nameEl.textContent = `Armux Terminal ${info.version}`;
+      nameEl.title = `v${info.version}${info.commit ? ` (${info.commit})` : ''}`;
+    }
+  } catch (e) {
+    /* 못 읽어도 이름만 그대로 */
+  }
+})();
 
 /* ---------------------------------- 시계 ----------------------------------- */
 
@@ -4484,13 +4561,25 @@ const setEl = document.getElementById('settings');
 let keyListening = null; // 지금 새 키를 기다리고 있는 동작 id
 
 function openSettings() {
-  renderSettings();
+  /*
+   * 창을 먼저 띄우고 값을 채운다.
+   * 값을 채우다 어딘가에서 걸려도 창은 떠 있어야 한다 — 예전에는 그리기가 먼저라
+   * 중간에 한 번 걸리면 "눌러도 아무 일이 없는" 꼴이 됐다.
+   */
   setEl.classList.remove('hidden');
+  syncDragLock();
+  try {
+    renderSettings();
+  } catch (err) {
+    console.error('설정 창을 그리다 걸렸습니다', err);
+    el.statusLeft.textContent = `설정 창을 그리다 걸렸습니다: ${String((err && err.message) || err)}`;
+  }
 }
 
 function closeSettings() {
   stopKeyListen();
   setEl.classList.add('hidden');
+  syncDragLock();
 }
 
 function stopKeyListen() {
@@ -7274,6 +7363,19 @@ window.addEventListener(
         e.stopPropagation();
         toggleQuickMemo();
       }
+      return;
+    }
+
+    /*
+     * 설정 열기 — Ctrl+, (맥은 ⌘,).
+     * 메뉴를 거치지 않는 길을 하나 둔다. 떠 있는 것이 눌리지 않는 일이 생겨도
+     * (윈도우의 창 끌기 영역처럼) 설정에는 언제나 닿을 수 있어야 한다.
+     */
+    if (hasMod(e) && !e.altKey && !e.shiftKey && (e.key === ',' || e.code === 'Comma')) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (setEl.classList.contains('hidden')) openSettings();
+      else closeSettings();
       return;
     }
 

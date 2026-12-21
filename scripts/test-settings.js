@@ -138,6 +138,70 @@ app.whenReady().then(async () => {
   const notFree = Object.entries(floats).filter(([, v]) => v !== 'no-drag');
   ok('떠 있는 창·메뉴가 모두 끌기 영역에서 빠져 있다', notFree.length === 0, JSON.stringify(notFree));
 
+  /* ---------- 떠 있는 동안에는 창 끌기 자체를 끈다 (윈도우 대비) ---------- */
+  /*
+   * no-drag 로 빼는 것만으로는 모자랐다 — 윈도우에서는 띄운 뒤에 끌기 영역이 다시
+   * 계산되지 않는 경우가 있어 메뉴가 그대로 안 눌렸다. 그래서 떠 있는 동안에는
+   * 맨 위 두 줄의 끌기를 아예 끈다.
+   */
+  const dragState = async () => JSON.parse((await js(`(() => {
+    const g = (id) => getComputedStyle(document.getElementById(id)).getPropertyValue('-webkit-app-region').trim();
+    return JSON.stringify({ 표시: document.body.classList.contains('drag-off'),
+      메뉴줄: g('menubar'), 탭줄: g('topbar') }) })()`)) || '{}');
+
+  const closed = await dragState();
+  ok('평소에는 맨 위 두 줄로 창을 끌 수 있다',
+    closed.표시 === false && closed.메뉴줄 === 'drag' && closed.탭줄 === 'drag', JSON.stringify(closed));
+
+  await press('#menu-buttons .menu-btn', 0);
+  await sleep(300);
+  const opened = await dragState();
+  ok('메뉴가 떠 있으면 끌기를 끈다',
+    opened.표시 === true && opened.메뉴줄 === 'no-drag' && opened.탭줄 === 'no-drag', JSON.stringify(opened));
+  await press('#menu-buttons .menu-btn', 0);
+  await sleep(600);
+  const again = await dragState();
+  ok('메뉴를 닫으면 다시 끌 수 있다', again.표시 === false && again.탭줄 === 'drag', JSON.stringify(again));
+
+  // 설정 창이 떠 있을 때도 마찬가지다
+  await js(`(() => { openSettings(); return true })()`);
+  await sleep(300);
+  const setOpen = await dragState();
+  ok('설정 창이 떠 있어도 끌기를 끈다', setOpen.표시 === true, JSON.stringify(setOpen));
+  await press('#set-close');
+  await sleep(600);
+  ok('설정을 닫으면 다시 끌 수 있다', (await dragState()).표시 === false);
+
+  /* ------------- 메뉴를 거치지 않는 길: Ctrl+, (맥은 ⌘,) ------------- */
+  /*
+   * 떠 있는 것이 눌리지 않는 일이 또 생겨도 설정에는 닿을 수 있어야 한다.
+   */
+  const comma = (down) => js(`(() => { window.dispatchEvent(new KeyboardEvent('keydown', {
+      key: ',', code: 'Comma', ctrlKey: ${down}, metaKey: ${down}, bubbles: true, cancelable: true })); return true })()`);
+  await comma(true);
+  await sleep(300);
+  ok('Ctrl+, 로 설정이 열린다',
+    (await js(`!document.getElementById('settings').classList.contains('hidden')`)) === true);
+  await comma(true);
+  await sleep(300);
+  ok('한 번 더 누르면 닫힌다',
+    (await js(`document.getElementById('settings').classList.contains('hidden')`)) === true);
+
+  /* ------- 항목을 처리하다 걸리면 조용히 죽지 않고 알려 준다 ------- */
+  await js(`(() => { window.__realOpenSettings = openSettings;
+    openSettings = () => { throw new Error('일부러 낸 오류'); }; return true })()`);
+  await press('#menu-buttons .menu-btn', 0);
+  await sleep(200);
+  const items3 = JSON.parse((await js(
+    `JSON.stringify([...document.querySelectorAll('#menu-dropdown button')].map((b) => b.textContent))`
+  )) || '[]');
+  await press('#menu-dropdown button', items3.findIndex((x) => x.includes('설정')));
+  await sleep(300);
+  ok('처리하다 걸리면 아래줄에 까닭이 뜬다',
+    String(await js(`document.getElementById('status-left').textContent`)).includes('일부러 낸 오류'),
+    JSON.stringify(await js(`document.getElementById('status-left').textContent`)));
+  await js(`(() => { openSettings = window.__realOpenSettings; return true })()`);
+
   /* ------------------- 나머지 메뉴 항목도 눌리는가 ------------------- */
   await press('#menu-buttons .menu-btn', 0);
   await sleep(200);
