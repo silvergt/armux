@@ -413,6 +413,8 @@ ipcMain.handle('hosts:remove', (e, id) => {
   return true;
 });
 ipcMain.handle('hosts:canSavePassword', () => store.canEncrypt());
+// 저장해 둔 비밀번호 보여 주기 (접속 창의 "보기")
+ipcMain.handle('hosts:reveal', (e, id) => store.reveal(id));
 
 /* -------------------------------- IPC: SSH 세션 -------------------------------- */
 

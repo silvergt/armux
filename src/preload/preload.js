@@ -10,7 +10,9 @@ contextBridge.exposeInMainWorld('armux', {
     list: () => ipcRenderer.invoke('hosts:list'),
     save: (profile) => ipcRenderer.invoke('hosts:save', profile),
     remove: (id) => ipcRenderer.invoke('hosts:remove', id),
-    canSavePassword: () => ipcRenderer.invoke('hosts:canSavePassword')
+    canSavePassword: () => ipcRenderer.invoke('hosts:canSavePassword'),
+    // 저장해 둔 비밀번호 보기 (접속 창에서 사람이 눌렀을 때만)
+    reveal: (id) => ipcRenderer.invoke('hosts:reveal', id)
   },
 
   ssh: {

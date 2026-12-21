@@ -7660,9 +7660,11 @@ const dlg = {
   user: document.getElementById('f-user'),
   auth: document.getElementById('f-auth'),
   password: document.getElementById('f-password'),
+  passwordShow: document.getElementById('f-password-show'),
   key: document.getElementById('f-key'),
   keyBrowse: document.getElementById('f-key-browse'),
   passphrase: document.getElementById('f-passphrase'),
+  passphraseShow: document.getElementById('f-passphrase-show'),
   savePw: document.getElementById('f-save-pw'),
   error: document.getElementById('modal-error'),
   connectBtn: document.getElementById('modal-connect'),
@@ -7740,6 +7742,7 @@ async function openConnectDialog({ group, mode }) {
 
 function closeDialog() {
   dlg.backdrop.classList.add('hidden');
+  maskSecrets(); // 보여 둔 비밀번호는 창을 닫을 때 반드시 가린다
   dlg.password.value = '';
   dlg.passphrase.value = '';
   const l = activeLeaf();
@@ -7782,6 +7785,7 @@ function renderHostList() {
 
 function selectHost(id) {
   dlgSelectedId = id;
+  maskSecrets(); // 다른 접속을 고르면 앞서 보여 준 값은 가린다
   const h = dlgHosts.find((x) => x.id === id);
   if (h) {
     dlg.name.value = h.name;
@@ -7795,6 +7799,17 @@ function selectHost(id) {
     dlg.passphrase.value = '';
     dlg.savePw.checked = false;
     dlg.formTitle.textContent = `접속 정보 — ${h.name}`;
+    /*
+     * 저장된 값이 있으면 "보기" 가 그 값을 꺼내 보여 준다는 것을 설명해 둔다.
+     * 없으면 지금 친 글자를 확인하는 용도다.
+     */
+    const saved = h.hasSavedPassword;
+    if (dlg.passwordShow) {
+      dlg.passwordShow.title = saved ? '저장해 둔 비밀번호 보기' : '지금 친 글자 보기 (저장된 값은 없습니다)';
+    }
+    if (dlg.passphraseShow) {
+      dlg.passphraseShow.title = saved ? '저장해 둔 패스프레이즈 보기' : '지금 친 글자 보기 (저장된 값은 없습니다)';
+    }
   }
   dlg.deleteBtn.classList.remove('hidden');
   dlg.saveBtn.classList.remove('hidden');
@@ -7802,9 +7817,89 @@ function selectHost(id) {
   renderHostList();
 }
 
+/* ----------------------- 저장해 둔 비밀번호 보기 ------------------------ */
+/*
+ * 오래전에 등록해 둔 서버는 비밀번호가 기억나지 않는 일이 흔하다.
+ * "보기" 를 누르면 보여 준다 — 암호는 이 컴퓨터의 키체인으로만 풀리고, 보여 주는 것도
+ * 사람이 직접 누를 때뿐이다.
+ *
+ * 규칙은 둘이다.
+ *   - 칸에 글자가 있으면 그냥 가렸다 보였다 한다 (지금 친 글을 확인하는 용도)
+ *   - 칸이 비어 있고 저장된 값이 있으면 그것을 꺼내 채워서 보여 준다
+ * 보인 채로 두면 어깨너머로 읽힐 수 있으니 30초 뒤·창을 닫을 때 다시 가린다.
+ */
+const REVEAL_HIDE_MS = 30000;
+let revealTimer = 0;
+
+/** 비밀번호·패스프레이즈 칸을 다시 가린다 (값은 그대로 둔다) */
+function maskSecrets() {
+  if (revealTimer) {
+    clearTimeout(revealTimer);
+    revealTimer = 0;
+  }
+  for (const [input, btn] of [[dlg.password, dlg.passwordShow], [dlg.passphrase, dlg.passphraseShow]]) {
+    if (!input || !btn) continue;
+    input.type = 'password';
+    btn.textContent = '보기';
+    btn.classList.remove('on');
+  }
+}
+
+/** 보임/가림 전환. 비어 있으면 저장해 둔 값을 꺼내 채운다 */
+async function toggleSecret(which) {
+  const input = which === 'passphrase' ? dlg.passphrase : dlg.password;
+  const btn = which === 'passphrase' ? dlg.passphraseShow : dlg.passwordShow;
+  if (!input || !btn) return;
+
+  if (input.type === 'text') { // 이미 보이는 중 — 가린다
+    maskSecrets();
+    return;
+  }
+
+  if (!input.value) {
+    // 칸이 비었다 — 저장된 값을 꺼내 온다 (고른 항목이 있어야 한다)
+    if (!dlgSelectedId) {
+      showDlgError('왼쪽에서 저장된 접속을 먼저 고르세요.');
+      return;
+    }
+    btn.disabled = true;
+    const res = await api.hosts.reveal(dlgSelectedId).catch((err) => ({ ok: false, error: String(err) }));
+    btn.disabled = false;
+    if (!res || !res.ok) {
+      const why = {
+        none: '이 접속에는 저장해 둔 비밀번호가 없습니다.',
+        'no-host': '저장된 접속을 찾지 못했습니다.',
+        'no-keychain': '이 컴퓨터에서는 비밀번호를 암호화해 저장할 수 없어, 저장된 값이 없습니다.',
+        decrypt: '저장된 비밀번호를 풀지 못했습니다 (OS 계정·키체인이 바뀌면 그럴 수 있습니다).'
+      }[(res && res.error) || ''] || '저장된 비밀번호를 읽지 못했습니다.';
+      showDlgError(why);
+      return;
+    }
+    const value = which === 'passphrase' ? res.passphrase : res.password;
+    if (!value) {
+      showDlgError(which === 'passphrase'
+        ? '이 접속에는 저장해 둔 패스프레이즈가 없습니다.'
+        : '이 접속에는 저장해 둔 비밀번호가 없습니다.');
+      return;
+    }
+    input.value = value;
+  }
+
+  input.type = 'text';
+  btn.textContent = '숨기기';
+  btn.classList.add('on');
+  dlg.error.classList.add('hidden');
+  if (revealTimer) clearTimeout(revealTimer);
+  revealTimer = setTimeout(maskSecrets, REVEAL_HIDE_MS); // 한참 두면 저절로 가린다
+}
+
+if (dlg.passwordShow) dlg.passwordShow.addEventListener('click', () => toggleSecret('password'));
+if (dlg.passphraseShow) dlg.passphraseShow.addEventListener('click', () => toggleSecret('passphrase'));
+
 /** 폼을 비우고 "신규 등록" 상태로 만든다 */
 function clearForm() {
   dlgSelectedId = null;
+  maskSecrets();
   dlg.name.value = '';
   dlg.host.value = '';
   dlg.port.value = '22';

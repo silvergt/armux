@@ -1568,6 +1568,15 @@ select.field {
 .btn-sm:hover {
   background: #2c313a;
 }
+/* 비밀번호 "보기" 가 켜진 상태 — 지금 글자가 드러나 있다는 표시 */
+.btn-sm.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.btn-sm:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 
 .checks {
   display: flex;

@@ -278,7 +278,10 @@
               </select>
 
               <label for="f-password" class="row-password">비밀번호</label>
-              <input id="f-password" class="field row-password" type="password" placeholder="" />
+              <div class="field-row row-password">
+                <input id="f-password" class="field" type="password" placeholder="" />
+                <button id="f-password-show" class="btn-sm" title="저장해 둔 비밀번호 보기">보기</button>
+              </div>
 
               <label for="f-key" class="row-key">키 경로</label>
               <div class="field-row row-key">
@@ -287,7 +290,10 @@
               </div>
 
               <label for="f-passphrase" class="row-key">패스프레이즈</label>
-              <input id="f-passphrase" class="field row-key" type="password" placeholder="키에 암호가 걸린 경우" />
+              <div class="field-row row-key">
+                <input id="f-passphrase" class="field" type="password" placeholder="키에 암호가 걸린 경우" />
+                <button id="f-passphrase-show" class="btn-sm" title="저장해 둔 패스프레이즈 보기">보기</button>
+              </div>
 
               <span></span>
               <div class="checks">

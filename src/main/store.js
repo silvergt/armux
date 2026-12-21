@@ -120,6 +120,24 @@ function getSecret(id) {
   };
 }
 
+/**
+ * 저장해 둔 비밀번호를 그대로 돌려준다 ("보기" 를 눌렀을 때만).
+ *
+ * 오래전에 등록해 둔 서버는 비밀번호가 기억나지 않는 일이 흔하다. 어차피 이 앱이
+ * 접속할 때 쓰는 값이고 암호는 이 컴퓨터의 키체인으로만 풀리므로, 본인이 요청하면
+ * 보여 준다. 왜 못 보여 주는지도 구분해 알려 준다(저장 안 됨 · 키체인 없음 · 못 품).
+ */
+function reveal(id) {
+  const h = readRaw().find((x) => x.id === id);
+  if (!h) return { ok: false, error: 'no-host' };
+  if (!h.password && !h.passphrase) return { ok: false, error: 'none' };
+  if (!canEncrypt()) return { ok: false, error: 'no-keychain' };
+  const password = decrypt(h.password);
+  const passphrase = decrypt(h.passphrase);
+  if (!password && !passphrase) return { ok: false, error: 'decrypt' };
+  return { ok: true, password, passphrase };
+}
+
 function touch(id) {
   const hosts = readRaw();
   const h = hosts.find((x) => x.id === id);
@@ -128,4 +146,4 @@ function touch(id) {
   writeRaw(hosts);
 }
 
-module.exports = { list, save, remove, getSecret, touch, canEncrypt };
+module.exports = { list, save, remove, getSecret, reveal, touch, canEncrypt };
