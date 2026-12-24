@@ -84,6 +84,13 @@ function compact(line) {
     const err = /error/i.test(String(d.subtype || '')) || d.is_error === true;
     const why = String(d.result || d.error || d.subtype || '').slice(0, 200);
     /*
+     * 내가 멈춘 턴.
+     * Esc(멈추기)를 누르면 claude 는 subtype 'error_during_execution' 에 할 말 없이
+     * 끝낸다 — 그걸 "오류로 끝났습니다" 라고 적으면 멀쩡히 멈춘 것을 고장으로 읽는다.
+     */
+    const stopped = /interrupt/i.test(String(d.subtype || '')) ||
+      (String(d.subtype || '') === 'error_during_execution' && !d.result && !d.error);
+    /*
      * 이 턴에 든 토큰과 지금까지의 비용.
      *
      * 캐시에서 **읽어 온** 양(cache_read)은 세지 않는다 — 대화가 길어지면 그 값이
@@ -101,7 +108,10 @@ function compact(line) {
       ts: d.timestamp || '',
       tokens,
       cost: Number(d.total_cost_usd || 0),
-      blocks: err ? [{ t: 'note', text: '이 턴이 오류로 끝났습니다' + (why ? ' — ' + why : '') }] : []
+      stopped,
+      blocks: stopped
+        ? []
+        : err ? [{ t: 'note', text: '이 턴이 오류로 끝났습니다' + (why ? ' — ' + why : '') }] : []
     };
   }
   /*
@@ -264,6 +274,14 @@ function compact(line) {
       notes.push({ text: tag.replace(/-/g, ' '), body: body.trim() });
       return '';
     });
+    /*
+     * 멈췄을 때 claude 가 기록에 끼워 넣는 줄.
+     *   [Request interrupted by user] · [Request interrupted by user for tool use]
+     * 사람이 쓴 말이 아니므로 내 말풍선으로 띄우지 않고 작은 소식 줄로 적는다.
+     */
+    if (/^\[Request interrupted by user[^\]]*\]$/.test(t.trim())) {
+      return { notes: notes.concat([{ text: '여기서 멈췄습니다' }]) };
+    }
     // 대화가 길어져 요약으로 이어 붙은 자리 — 이것도 사람이 쓴 글이 아니다
     if (/^This session is being continued from a previous conversation/.test(t.trim())) {
       return { notes: [{ text: '이전 대화에서 이어집니다 (요약)', body: t.trim() }] };

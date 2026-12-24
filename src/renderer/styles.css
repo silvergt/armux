@@ -288,7 +288,12 @@ body.is-mac #mac-spacer {
   color: var(--fg);
 }
 .set-body {
-  flex: 1;
+  /*
+   * 높이를 고정한다. 탭마다 내용 길이가 달라서 창이 늘었다 줄었다 하면
+   * 탭을 오가는 동안 글자가 위아래로 튄다.
+   */
+  flex: 0 1 auto;
+  height: min(430px, calc(100vh - 220px));
   min-height: 0;
   overflow-y: auto;
   padding: 14px;
@@ -456,6 +461,22 @@ body.is-mac #mac-spacer {
 }
 .set-key .set-key-undo:hover {
   color: var(--fg);
+}
+/* 바꿀 수 없는 키 — 버튼처럼 보이지 않게, 자리는 같게 */
+.set-key.set-key-fixed .set-key-name {
+  color: var(--fg-dim);
+}
+.set-key .set-key-chip {
+  flex: none;
+  min-width: 132px;
+  margin-right: 32px;
+  padding: 4px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 5px;
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
 .set-foot {

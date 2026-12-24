@@ -442,6 +442,36 @@ npm run dev      # 개발자도구를 띄운 채 실행
 npm run vendor   # xterm 버전을 올린 뒤 src/renderer/vendor 갱신
 ```
 
+## 미리보기 — 올리기 전에 브라우저로 써 본다
+
+데스크톱 프로그램이라 고친 것을 보려면 설치본을 만들어 깔아야 했다. 그래서 "릴리스 →
+써 보다 버그 발견 → 다시 릴리스" 가 되풀이됐다. 미리보기는 **지금 소스 그대로의 앱**을
+서버에 띄워 놓고 브라우저로 눌러 보는 길이다. 릴리스는 여기서 다 확인한 뒤에 한다.
+
+```bash
+scripts/preview.sh start     # 띄운다 (stop · restart · status)
+```
+
+```
+Xvfb(:98) 에 앱  →  x11vnc 127.0.0.1:5998  →  websockify(noVNC) 127.0.0.1:8896
+```
+
+바깥에는 열지 않는다. 볼 때는 ssh 터널을 쓴다.
+
+```bash
+ssh -L 8896:127.0.0.1:8896 <그 서버>
+# 그다음 브라우저에서
+http://localhost:8896/vnc.html?autoconnect=1&resize=scale
+```
+
+- 필요한 것: `xvfb` · `x11vnc` · `websockify` · `novnc` (글꼴은 `fonts-noto-cjk`,
+  `fonts-noto-color-emoji`)
+- 미리보기 앱은 **그 서버의 진짜 터미널**이다. 거기서 tmux 를 만지면 서버에서 돌고 있는
+  것들에 그대로 닿는다
+- 리눅스에는 OS 키체인이 없어 **비밀번호 저장·보기**는 미리보기에서 눌러 볼 수 없다
+  (`--password-store=basic` 을 줘도 `safeStorage` 는 꺼져 있다). 그 길은
+  `npm run test:hostpw` 로 검사한다
+
 ## 설치본 만들기 (클론 받은 뒤)
 
 **공통 준비물은 [Node.js LTS](https://nodejs.org) 하나뿐이다.** Visual Studio, Xcode 같은 빌드 도구는 필요 없다.

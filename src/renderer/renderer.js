@@ -1535,6 +1535,13 @@ const KEY_ACTIONS = [
   { id: 'memo', label: '퀵메모', def: 'Mod+KeyM' }
 ];
 
+/*
+ * 바꿀 수 없는 단축키 — 설정 목록에 보여 주기만 한다.
+ */
+const FIXED_KEYS = [
+  { id: 'settings', label: '설정 열기', accel: 'Mod+Comma', why: '메뉴가 눌리지 않을 때를 대비한 비상구라서 바꿀 수 없습니다.' }
+];
+
 let keybinds = (() => {
   try {
     const v = JSON.parse(localStorage.getItem('keybinds') || '{}');
@@ -1558,6 +1565,22 @@ function accelFromEvent(e) {
   return parts.join('+');
 }
 
+/* KeyboardEvent.code 중 글자가 아닌 것들의 표기 (Backquote → ` 처럼) */
+const KEY_GLYPH = {
+  Backquote: '`',
+  Minus: '-',
+  Equal: '=',
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  BracketLeft: '[',
+  BracketRight: ']',
+  Space: 'Space'
+};
+
 /** 사람이 읽는 표기 */
 function accelLabel(accel) {
   if (!accel) return '';
@@ -1571,9 +1594,7 @@ function accelLabel(accel) {
       if (p === 'Shift') return mac ? '⇧' : 'Shift';
       if (p.startsWith('Key')) return p.slice(3);
       if (p.startsWith('Digit')) return p.slice(5);
-      if (p === 'Backquote') return '`';
-      if (p === 'Minus') return '-';
-      if (p === 'Equal') return '=';
+      if (KEY_GLYPH[p]) return KEY_GLYPH[p];
       return p;
     })
     .join(mac ? '' : '+');
@@ -1589,9 +1610,7 @@ function toElectronAccel(accel) {
   let k = key;
   if (k.startsWith('Key')) k = k.slice(3);
   else if (k.startsWith('Digit')) k = k.slice(5);
-  else if (k === 'Backquote') k = '`';
-  else if (k === 'Minus') k = '-';
-  else if (k === 'Equal') k = '=';
+  else if (KEY_GLYPH[k]) k = KEY_GLYPH[k];
   return mods ? `${mods}+${k}` : k;
 }
 
@@ -3435,11 +3454,7 @@ function typeToPaneClaude(leaf, text) {
    * 때 낡은 채로 남을 수 있어, 그것만 믿으면 멀쩡한데도 못 보내게 된다.
    * 화면을 통 못 읽을 때(입력칸도 선택지도 안 보일 때)만 훅을 믿는다.
    */
-  const box = agentInputBox(leaf);
-  const choices = agentChoices(leaf);
-  const boxChoice = Boolean(box && /^\s*[❯>]?\s*\d+[.)]\s+\S/m.test(box.text || ''));
-  const hookAlert = Object.values(leaf.hookByPane || {}).includes('alert') || Boolean(leaf.alert);
-  if (choices.length || boxChoice || (!box && hookAlert)) {
+  if (agentAsking(leaf)) {
     return { ok: false, error: '승인 질문이 떠 있습니다 — 위의 단추로 답해 주세요' };
   }
   /*
@@ -3449,6 +3464,22 @@ function typeToPaneClaude(leaf, text) {
   const keys = body.includes('\n') ? `\x1b[200~${body}\x1b[201~` : body;
   api.ssh.write(leaf.sessionId, `\x15${keys}\r`);
   return { ok: true };
+}
+
+/**
+ * 지금 이 판의 Claude 가 **답을 받아야 하는** 상태인가 (승인 단추를 띄울 자리).
+ *
+ * 훅의 "응답 대기" 만 믿으면 안 된다 — Claude 는 한참 놀고 있을 때도 "네 차례다" 라고
+ * 알려 주므로, 물어본 것이 없는데 "1 예 / 2 아니오" 단추가 떴다. 화면을 먼저 보고,
+ * 화면을 통 못 읽을 때(입력칸도 선택지도 안 보일 때)만 훅을 믿는다.
+ */
+function agentAsking(leaf) {
+  if (!leaf || leaf.mode !== 'terminal') return false;
+  const box = agentInputBox(leaf);
+  const choices = agentChoices(leaf);
+  const boxChoice = Boolean(box && /^\s*[❯>]?\s*\d+[.)]\s+\S/m.test(box.text || ''));
+  const hookAlert = Object.values(leaf.hookByPane || {}).includes('alert') || Boolean(leaf.alert);
+  return Boolean(choices.length || boxChoice || (!box && hookAlert));
 }
 
 /*
@@ -3532,6 +3563,8 @@ function toggleClaudeChat(leaf) {
       options: () => agentChoices(leaf), // 화면에 떠 있는 선택지 (승인 버튼용)
       isReady: () => leaf.status === 'ready' && Boolean(leaf.sessionId),
       isWaiting: () => Object.values(leaf.hookByPane || {}).includes('alert') || Boolean(leaf.alert),
+      // 승인 단추를 띄울 자리인가 — 화면에 정말 물음이 떠 있을 때만 (보내기 막는 조건과 같다)
+      isAsking: () => agentAsking(leaf),
       cwd: () => (leaf.probe && leaf.probe.cwd) || '',
       // 지금 tmux 에서 보고 있는 창의 기록을 쓴다 (창을 바꾸면 채팅도 따라간다)
       transcript: () => visibleTranscript(leaf),
@@ -4644,6 +4677,28 @@ function renderSettings() {
     undo.addEventListener('click', () => setKeybind(act.id, null));
 
     row.append(name, btn, undo);
+    list.appendChild(row);
+  }
+
+  /*
+   * 바꿀 수 없는 키도 목록에 적어 둔다.
+   * 설정 열기(Ctrl+,)는 "메뉴가 눌리지 않을 때의 비상구"라서 일부러 고정이다.
+   * 목록에 없으면 이런 길이 있다는 것 자체를 알 수 없다.
+   */
+  for (const fixed of FIXED_KEYS) {
+    const row = document.createElement('div');
+    row.className = 'set-key set-key-fixed';
+
+    const name = document.createElement('span');
+    name.className = 'set-key-name';
+    name.textContent = fixed.label;
+
+    const chip = document.createElement('span');
+    chip.className = 'set-key-chip';
+    chip.textContent = accelLabel(fixed.accel);
+
+    row.title = fixed.why;
+    row.append(name, chip);
     list.appendChild(row);
   }
 }
@@ -7341,12 +7396,23 @@ window.addEventListener(
     if (e.isComposing || e.keyCode === 229) return;
     const aboutOpen = !aboutBackdrop.classList.contains('hidden');
     const updOpen = !updateBackdrop.classList.contains('hidden');
-    if (modalOpen() || helpOpen() || aboutOpen || updOpen) {
+    const setOpen = setEl && !setEl.classList.contains('hidden');
+    /*
+     * 떠 있는 창이 있으면 앱 단축키는 그 뒤로 새지 않는다.
+     * (설정을 열어 둔 채 Ctrl+N 을 누르면 접속 창이 설정 위에 겹쳐 뜨던 적이 있다)
+     * Esc 는 맨 앞 창부터 하나씩 닫고, 설정은 Ctrl+, 로도 닫는다.
+     */
+    if (modalOpen() || helpOpen() || aboutOpen || updOpen || setOpen) {
       if (e.key === 'Escape') {
         if (modalOpen()) closeDialog();
         else if (helpOpen()) closeHelp();
         else if (aboutOpen) closeAbout();
-        else closeUpdate();
+        else if (updOpen) closeUpdate();
+        else closeSettings();
+      } else if (setOpen && hasMod(e) && !e.altKey && !e.shiftKey && (e.key === ',' || e.code === 'Comma')) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeSettings();
       }
       return;
     }

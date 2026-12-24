@@ -529,15 +529,26 @@ window.ClaudeChat = (function () {
       return `${p(d.getHours())}:${p(d.getMinutes())}`;
     }
 
-    /** claude-opus-5 → "Opus 5" 처럼 짧게 */
+    /**
+     * claude-opus-5-5 → "Opus 5.5" 처럼 짧게.
+     * 뒤쪽 숫자 토막은 판 번호라 점으로 잇는다 (예전에는 "Opus 5 5" 로 보였다).
+     */
     function modelName(m) {
       const s2 = String(m || '');
       if (!s2 || s2 === '<synthetic>') return '';
-      const base = s2.replace(/^claude-/, '').replace(/-\d{8}$/, '');
-      return base
-        .split('-')
-        .map((w) => (/^\d/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)))
-        .join(' ');
+      const base = s2
+        .replace(/^claude-/, '')
+        .replace(/-\d{8}$/, '') // 날짜 꼬리표
+        .replace(/-latest$/, '');
+      const words = []; // 이름 쪽 (opus · sonnet …)
+      const nums = []; // 판 번호 쪽 (5 · 5 …)
+      for (const w of base.split('-')) {
+        if (/^\d+$/.test(w)) nums.push(w);
+        else if (w) words.push(w.charAt(0).toUpperCase() + w.slice(1));
+      }
+      const name = words.join(' ');
+      if (!nums.length) return name;
+      return name ? `${name} ${nums.join('.')}` : nums.join('.');
     }
 
     /*
@@ -808,6 +819,7 @@ window.ClaudeChat = (function () {
           if (it.meta === 'end') {
             if (it.tokens) turnTokens = fmtTokens(it.tokens);
             if (it.cost) turnCost = Number(it.cost);
+            lastStopped = Boolean(it.stopped); // 내가 멈춘 턴이면 "중단됨" 으로 적는다
           }
           streamBusy = false;
           updateState();
@@ -1013,6 +1025,7 @@ window.ClaudeChat = (function () {
     let resolvedAt = 0; // 마지막으로 "어느 대화인가" 를 서버에 물어본 시각
     let gone = false; // 이 판의 대화가 다른 세션으로 넘어갔는데 그 기록이 없는 상태
     let streamBusy = false; // armux 세션: 보낸 뒤 "끝남" 줄이 올 때까지 작업 중
+    let lastStopped = false; // 방금 끝난 턴을 내가 멈춘 것인가 (Esc·멈추기 단추)
     /*
      * 방금 보낸 글. 기록에 올라온 내 말과 견주어 **잘려 들어갔는지** 본다.
      * (터미널에 키로 넣는 길은 아무리 조심해도 화면 쪽 사정에 휘둘릴 수 있다.
@@ -1292,7 +1305,13 @@ window.ClaudeChat = (function () {
        * 키로 답하는 승인 줄은 **터미널이 아래에 있는 모드**(붙어 보기)만 쓴다.
        * armux 세션은 그 자리에 승인 카드를 띄우고 단추로 답한다.
        */
-      syncAsk(waiting && Boolean(opts.tmuxKeys));
+      /*
+       * 승인 단추는 화면에 정말 물음이 떠 있을 때만 띄운다.
+       * (훅의 "응답 대기" 는 한참 놀고 있을 때도 오므로, 그것만 보고 띄우면
+       *  물어본 것이 없는데 "1 예 / 2 아니오" 가 떠 있었다)
+       */
+      const asking = opts.isAsking ? Boolean(opts.isAsking()) : waiting;
+      syncAsk(asking && Boolean(opts.tmuxKeys));
       const live = syncWorking(busy); // 지금 정말 일하는 중인가 (상태줄까지 보고 판단한 값)
       stop.classList.toggle('hidden', !live); // 돌고 있을 때만 멈춤 단추
       /*
@@ -1346,8 +1365,9 @@ window.ClaudeChat = (function () {
 
     /** 상태줄에서 토큰 표시만 뽑는다 ("↓ 2.6k tokens") */
     function tokensOf(line) {
-      const m = /[↑↓]\s*[\d.]+[kKmM]?\s*tokens?/.exec(line || '');
-      return m ? m[0].trim() : '';
+      const m = /[↑↓]\s*([\d.]+[kKmM]?)\s*tokens?/.exec(line || '');
+      // 세션 쪽("294 토큰")과 같은 말로 적는다 (한쪽만 영어로 보이던 것)
+      return m ? `${m[1]} 토큰` : '';
     }
 
     /** 상태 줄을 갱신하고, 지금 일하는 중인지 돌려준다 */
@@ -1362,6 +1382,7 @@ window.ClaudeChat = (function () {
         if (!turnStart) turnStart = Date.now();
         if (line) turnTokens = tokensOf(line) || turnTokens;
         lastResult = null;
+        lastStopped = false;
         work.classList.remove('hidden');
         work.classList.remove('ccv-done', 'ccv-cancel');
         /*
@@ -1377,7 +1398,7 @@ window.ClaudeChat = (function () {
       if (turnStart) {
         const ms = Date.now() - turnStart;
         const cancelledAt = (opts.cancelAt && opts.cancelAt()) || 0;
-        const cancelled = cancelledAt >= turnStart - 1000;
+        const cancelled = lastStopped || cancelledAt >= turnStart - 1000;
         lastResult = { kind: cancelled ? 'cancel' : 'done', ms, tokens: turnTokens };
         turnStart = 0;
         turnTokens = '';
@@ -1561,7 +1582,7 @@ window.ClaudeChat = (function () {
     keyTarget.addEventListener('keydown', (e) => {
       // 슬래시 목록이 떠 있으면 위·아래·Tab·Enter 는 그 목록의 것이다
       const open = canType && !slash.classList.contains('hidden');
-      if (open && ['ArrowUp', 'ArrowDown', 'Tab'].includes(e.key)) {
+      if (open && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
         e.preventDefault();
         const list = slashMatches();
         if (!list.length) return;
@@ -1569,6 +1590,13 @@ window.ClaudeChat = (function () {
           ? (slashPick - 1 + list.length) % list.length
           : (slashPick + 1) % list.length;
         syncSlash();
+        return;
+      }
+      // Tab 은 고른 것을 입력창에 채워 넣는다 (claude 터미널과 같게)
+      if (open && e.key === 'Tab') {
+        e.preventDefault();
+        const list = slashMatches();
+        if (list.length) takeSlash(list[slashPick] || list[0]);
         return;
       }
       if (open && e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
@@ -1588,16 +1616,39 @@ window.ClaudeChat = (function () {
         e.preventDefault();
         sendText();
       }
+      /*
+       * Esc — 돌고 있는 작업만 끊는다.
+       *
+       * 붙어 보기(터미널에 붙은 Claude)는 Esc 를 그대로 터미널에 흘려 보낸다 —
+       * 그쪽에서는 메뉴를 닫거나 입력줄을 비우는 평범한 키다.
+       * armux 세션은 일하고 있지 않을 때 Esc 를 보내지 않는다. 쓰던 글만 비운다.
+       */
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (opts.interrupt) opts.interrupt();
-        else opts.write('\x1b'); // 작업 끊기
+        const busy = streamBusy || (opts.isBusy && opts.isBusy());
+        if (busy) {
+          if (opts.interrupt) opts.interrupt();
+          else opts.write('\x1b');
+          return;
+        }
+        if (opts.tmuxKeys) {
+          opts.write('\x1b');
+          return;
+        }
+        if (canType && ta.value) {
+          ta.value = '';
+          autosize();
+          slash.classList.add('hidden');
+        }
       }
     });
     const autosize = () => {
       ta.style.height = 'auto';
       ta.style.height = `${Math.min(160, ta.scrollHeight)}px`;
+      // 글이 한 줄일 때도 줄자(스크롤바)가 비치던 것 — 넘칠 때만 보인다
+      ta.style.overflowY = ta.scrollHeight > 160 ? 'auto' : 'hidden';
     };
+    ta.style.overflowY = 'hidden'; // 처음부터 (아래 autosize 가 필요할 때만 켠다)
     ta.addEventListener('input', () => {
       autosize();
       slashPick = 0;

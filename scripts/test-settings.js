@@ -187,6 +187,35 @@ app.whenReady().then(async () => {
   ok('한 번 더 누르면 닫힌다',
     (await js(`document.getElementById('settings').classList.contains('hidden')`)) === true);
 
+  /* --------- 설정이 떠 있는 동안 다른 창이 그 위로 끼어들지 않는다 --------- */
+  /*
+   * 예전에는 설정을 열어 둔 채 Ctrl+N 을 누르면 접속 창이 설정 위에 겹쳐 떴고,
+   * Esc 를 눌러도 설정은 닫히지 않았다.
+   */
+  const keydown = (opts) => js(`(() => { window.dispatchEvent(new KeyboardEvent('keydown',
+      Object.assign({ bubbles: true, cancelable: true }, ${JSON.stringify(opts)}))); return true })()`);
+  await comma(true);
+  await sleep(300);
+  await keydown({ key: 'n', code: 'KeyN', ctrlKey: true, metaKey: true });
+  await sleep(400);
+  ok('설정이 떠 있으면 Ctrl+N 이 접속 창을 열지 않는다',
+    (await js(`document.getElementById('modal-backdrop').classList.contains('hidden')`)) === true);
+  await keydown({ key: 'Escape', code: 'Escape' });
+  await sleep(300);
+  ok('Esc 로 설정이 닫힌다',
+    (await js(`document.getElementById('settings').classList.contains('hidden')`)) === true);
+
+  /* ---------------- 바꿀 수 없는 키도 목록에 적혀 있다 ---------------- */
+  await comma(true);
+  await sleep(300);
+  const fixed = JSON.parse((await js(`JSON.stringify([...document.querySelectorAll('.set-key-fixed')]
+    .map((r) => [r.querySelector('.set-key-name').textContent, r.querySelector('.set-key-chip').textContent]))`)) || '[]');
+  ok('단축키 목록에 "설정 열기" 가 있다', fixed.some((r) => r[0] === '설정 열기'), JSON.stringify(fixed));
+  ok('표기가 Ctrl+, (맥은 ⌘,) 로 보인다',
+    fixed.some((r) => r[1] === 'Ctrl+,' || r[1] === '⌘,'), JSON.stringify(fixed));
+  await comma(true);
+  await sleep(250);
+
   /* ------- 항목을 처리하다 걸리면 조용히 죽지 않고 알려 준다 ------- */
   await js(`(() => { window.__realOpenSettings = openSettings;
     openSettings = () => { throw new Error('일부러 낸 오류'); }; return true })()`);

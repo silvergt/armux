@@ -33,6 +33,7 @@ const FAKE = path.join(WORK, 'fake-claude.js');
 fs.writeFileSync(FAKE, `#!/usr/bin/env node
 let buf = '';
 let asked = 0; // 권한을 몇 번 물었나
+let stopped = 0; // 멈추기를 몇 번 받았나 (받으면 돌던 턴은 접는다)
 process.stdin.setEncoding('utf8');
 process.on('SIGINT', () => {
   process.stdout.write(JSON.stringify({ type: 'armux-test', event: 'interrupted' }) + '\\n');
@@ -52,6 +53,15 @@ process.stdin.on('data', (c) => {
       process.stdout.write(JSON.stringify({ type: 'control_response', response: {
         subtype: 'success', request_id: d.request_id,
         response: { commands: [{ name: 'model' }, { name: 'clear' }] } } }) + '\\n');
+      continue;
+    }
+    // 작업 멈추기 — 진짜 claude 처럼 흐름 위의 control_request 로 받는다
+    if (d.type === 'control_request' && (d.request || {}).subtype === 'interrupt') {
+      stopped += 1;
+      process.stdout.write(JSON.stringify({ type: 'control_response', response: {
+        subtype: 'success', request_id: d.request_id, response: { still_queued: [] } } }) + '\\n');
+      process.stdout.write(JSON.stringify({ type: 'result', subtype: 'error_during_execution',
+        is_error: true, result: null }) + '\\n');
       continue;
     }
     // 권한 질문에 대한 답이 왔다 — 무엇으로 답했는지 그대로 말해 준다
@@ -81,7 +91,9 @@ process.stdin.on('data', (c) => {
       continue;
     }
     // 생각하는 시간을 조금 흉내 낸다 (작업 중 표시를 볼 수 있게)
+    const was = stopped;
     setTimeout(() => {
+      if (stopped !== was) return; // 그새 멈췄다
       process.stdout.write(JSON.stringify({
         type: 'assistant',
         message: { role: 'assistant', model: 'fake-1', content: [{ type: 'text', text: '받았다: ' + text }] }
@@ -275,6 +287,61 @@ app.whenReady().then(async () => {
       pj.값 === '/model ' && pj.닫힘 === true, picked);
     await js(`(() => { activeLeaf().chat.el.querySelector('.ccv-input').value = ''; return true })()`);
 
+    // Tab 으로도 채워진다 (claude 터미널과 같게)
+    await js(`(() => { const ta = activeLeaf().chat.el.querySelector('.ccv-input');
+      ta.value = '/mo'; ta.dispatchEvent(new Event('input'));
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })); return true })()`);
+    await sleep(300);
+    const tabbed = await js(`(() => { const r = activeLeaf().chat.el;
+      return JSON.stringify({ 값: r.querySelector('.ccv-input').value,
+        닫힘: r.querySelector('.ccv-slash').classList.contains('hidden') }) })()`);
+    const tj = JSON.parse(tabbed || '{}');
+    ok('Tab 으로도 골라 넣어진다', tj.값 === '/model ' && tj.닫힘 === true, tabbed);
+    await js(`(() => { activeLeaf().chat.el.querySelector('.ccv-input').value = ''; return true })()`);
+
+    /* ------------------------ 작업만 멈추기 (Esc) ------------------------- */
+    /*
+     * Esc 는 "지금 돌고 있는 일" 만 멈춘다. 세션은 살아 있어야 한다.
+     * 예전에는 멈추기가 SIGINT 라 헤드리스 claude 가 통째로 끝나 버렸다 —
+     * Esc 한 번에 세션이 사라졌다.
+     */
+    await js(`(() => { const r = activeLeaf().chat.el;
+      r.querySelector('.ccv-input').value = '오래 걸리는 일';
+      r.querySelector('.ccv-send').click(); return true })()`);
+    await sleep(500);
+    await js(`(() => { activeLeaf().chat.el.querySelector('.ccv-stopbtn').click(); return true })()`);
+    await sleep(2200);
+    const stop = await js(`(() => { const r = activeLeaf().chat.el; const w = r.querySelector('.ccv-work');
+      return JSON.stringify({ 표시: w.textContent, 중단: w.classList.contains('ccv-cancel'),
+        오류말: r.textContent.includes('오류로 끝났습니다') }) })()`);
+    const st = JSON.parse(stop || '{}');
+    ok('멈추면 "중단됨" 으로 적는다', st.중단 === true && String(st.표시).includes('중단됨'), stop);
+    ok('멈춘 것을 오류라고 하지 않는다', st.오류말 === false, stop);
+    ok('멈춰도 세션은 그대로 돈다 (tmux 살아 있음)', alive(), started && started.tmux);
+    // SIGINT 로 끈 것이 아니다 — 가짜 claude 는 SIGINT 를 받으면 그 사실을 적는다
+    const outTxt = String(fs.readFileSync(started.out, 'utf8'));
+    ok('세션을 죽이지 않고 흐름 위로 멈춘다', !outTxt.includes('"event":"interrupted"'));
+
+    // 멈춘 뒤에도 계속 이어서 쓸 수 있다
+    await js(`(() => { const r = activeLeaf().chat.el;
+      r.querySelector('.ccv-input').value = '멈춘 뒤에도';
+      r.querySelector('.ccv-send').click(); return true })()`);
+    await sleep(3000);
+    ok('멈춘 뒤에도 이어서 대화할 수 있다',
+      (await js(`activeLeaf().chat.el.textContent.includes('받았다: 멈춘 뒤에도')`)) === true);
+
+    // 아무것도 안 하고 있을 때 Esc 는 세션을 건드리지 않는다 (쓰던 글만 비운다)
+    const lenBefore = fs.readFileSync(started.out, 'utf8').length;
+    await js(`(() => { const r = activeLeaf().chat.el; const ta = r.querySelector('.ccv-input');
+      ta.value = '쓰다 만 글';
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true })()`);
+    await sleep(900);
+    const idleEsc = await js(`(() => { const r = activeLeaf().chat.el;
+      return JSON.stringify({ 값: r.querySelector('.ccv-input').value }) })()`);
+    ok('놀고 있을 때 Esc 는 쓰던 글만 비운다', JSON.parse(idleEsc || '{}').값 === '', idleEsc);
+    ok('놀고 있을 때 Esc 로는 세션에 아무 일도 없다',
+      alive() && fs.readFileSync(started.out, 'utf8').length === lenBefore);
+
     /*
      * 띄울 때 준 깃발 두 개는 흐름의 뿌리라 따로 못 박아 둔다.
      *   --replay-user-messages  : 내 말이 기록에 남는다 (없으면 채팅에 답만 보인다)
@@ -299,11 +366,12 @@ app.whenReady().then(async () => {
       (await js(`!activeLeaf().chatOpen && !activeLeaf().el.querySelector('.pane-term').classList.contains('hidden')`)) === true
         && alive());
 
-    // 멈춤 신호
+    // 멈춤 신호 — 채팅을 닫고 터미널로 나간 뒤에도 그 세션으로 간다
+    const before = fs.existsSync(started.out) ? fs.readFileSync(started.out, 'utf8').length : 0;
     await js(`api.claudechat.agentInterrupt(${sid()}, ${JSON.stringify(started.session)})`);
     await sleep(1000);
-    const raw = fs.existsSync(started.out) ? fs.readFileSync(started.out, 'utf8') : '';
-    ok('멈춤 신호가 그 프로세스로 간다', raw.includes('interrupted'), String(raw.includes('interrupted')));
+    const raw = fs.existsSync(started.out) ? fs.readFileSync(started.out, 'utf8').slice(before) : '';
+    ok('멈춤 신호가 그 프로세스로 간다', raw.includes('error_during_execution'), raw.slice(0, 120));
 
     // 끝내기 — 그 tmux 세션만 이름으로 정확히 끈다
     const stopped = await js(`api.claudechat.agentStop(${sid()}, ${JSON.stringify(started.session)})`);

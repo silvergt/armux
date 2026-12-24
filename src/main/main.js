@@ -744,7 +744,12 @@ ipcMain.handle('app:info', () => {
   const info = buildInfo();
   return {
     name: 'Armux Terminal',
-    version: info.version || app.getVersion(),
+    /*
+     * 판 번호는 package.json 을 그대로 읽는 app.getVersion() 이 가장 믿을 만하다.
+     * buildinfo.json 은 설치본을 만들 때 쓰는 파일이라, 소스로 돌릴 때(미리보기·개발)는
+     * 몇 달 전 값이 남아 있어 엉뚱한 번호가 보였다. 만든 시각·커밋만 거기서 가져온다.
+     */
+    version: app.getVersion() || info.version,
     builtAt: info.builtAt,
     commit: info.commit || '',
     developer: 'Jun Yeol Yang',

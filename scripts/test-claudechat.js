@@ -147,6 +147,36 @@ app.whenReady().then(async () => {
   await js(`(() => { const l = activeLeaf(); l.hookByPane['%1'] = 'alert'; l.chat.sync(); return true })()`);
   await sleep(200);
   ok('응답을 기다리면 승인 버튼이 나온다', !(await js(`activeLeaf().chat.el.querySelector('.ccv-ask').classList.contains('hidden')`)));
+
+  /*
+   * 다만 "물어본 것이 없는데" 뜨면 안 된다.
+   * Claude 는 한참 놀고 있을 때도 훅으로 "네 차례다" 라고 알려 준다 — 그때 화면에는
+   * 평범한 입력칸만 있다. 예전에는 그걸 보고 "1 예 / 2 아니오" 단추를 띄웠다.
+   */
+  await js(`(() => { const l = activeLeaf();
+    l.term.write('\\r\\n' + '\\u2500'.repeat(40) + '\\r\\n\\u276f \\r\\n' + '\\u2500'.repeat(40) + '\\r\\n');
+    return true })()`);
+  await sleep(700);
+  await js(`(() => { activeLeaf().chat.sync(); return true })()`);
+  await sleep(300);
+  ok('물어본 것이 없으면 승인 버튼을 띄우지 않는다',
+    (await js(`activeLeaf().chat.el.querySelector('.ccv-ask').classList.contains('hidden')`)) === true,
+    String(await js(`JSON.stringify({ box: agentInputBox(activeLeaf()),
+      tail: bottomNonEmptyLines(activeLeaf(), 6), 묻는중: agentAsking(activeLeaf()) })`)).slice(0, 300));
+  // 화면에 진짜 선택지가 뜨면 다시 보인다
+  await js(`(() => { const l = activeLeaf();
+    l.term.write('\\r\\n' + '\\u2500'.repeat(40) + '\\r\\n  1. Yes\\r\\n  2. No\\r\\n' + '\\u2500'.repeat(40) + '\\r\\n');
+    return true })()`);
+  await sleep(700);
+  await js(`(() => { activeLeaf().chat.sync(); return true })()`);
+  await sleep(300);
+  ok('화면에 선택지가 뜨면 그 선택지로 단추를 만든다',
+    (await js(`[...activeLeaf().chat.el.querySelectorAll('.ccv-askbtn')].map(b => b.textContent).join('|')`)) ===
+      '1 Yes|2 No|Esc 중단',
+    String(await js(`[...activeLeaf().chat.el.querySelectorAll('.ccv-askbtn')].map(b => b.textContent).join('|')`)));
+  // 다시 평범한 화면으로 (아래 검사들이 이어진다)
+  await js(`(() => { activeLeaf().term.write('\\u001b[2J\\u001b[H'); return true })()`);
+  await sleep(700);
   await js(`(() => { api.ssh.write(activeLeaf().sessionId, 'cat > ${path.dirname(FIXTURE)}/key.txt\\r'); return true })()`);
   await sleep(500);
   await js(`(() => { const r = activeLeaf().chat.el; [...r.querySelectorAll('.ccv-askbtn')].find(b => b.textContent.includes('1 예')).click(); return true })()`);
@@ -441,7 +471,8 @@ app.whenReady().then(async () => {
     row2('user', 'user', '<command-name>/model</command-name>\n<command-message>model</command-message>', 'r1'),
     row2('user', 'user', '<local-command-stdout>Set model to Fable 5.1</local-command-stdout>', 'r2'),
     row2('user', 'user', '<system-reminder>숨겨야 할 귀띔</system-reminder>진짜 질문입니다', 'r3'),
-    row2('assistant', 'assistant', [{ type: 'text', text: '답변입니다' }], 'r4', { model: 'claude-opus-5' }),
+    row2('assistant', 'assistant', [{ type: 'text', text: '답변입니다' }], 'r4', { model: 'claude-opus-5-5' }),
+    row2('user', 'user', '[Request interrupted by user]', 'r6'),
     JSON.stringify({ type: 'user', uuid: 'r5', isSidechain: true, message: { role: 'user', content: '하위 에이전트 속 대화' } })
   ].join('\n') + '\n');
   await js(`(() => { const l = activeLeaf();
@@ -455,8 +486,18 @@ app.whenReady().then(async () => {
     글: r.textContent,
   } })()`);
   ok('머리줄에 모델 이름이 나온다', rich.제목.includes('Opus'), rich.제목);
+  // 판 번호는 점으로 잇는다 ("Opus 5 5" 가 아니라 "Opus 5.5")
+  ok('모델 판 번호가 점으로 이어진다', rich.제목.includes('Opus 5.5'), rich.제목);
   ok('메시지에 시각이 붙는다', rich.시각 >= 1, `${rich.시각}개`);
   ok('슬래시 명령은 명령처럼 보인다', rich.명령.includes('/model'), JSON.stringify(rich.명령));
+  // 멈췄을 때 claude 가 끼워 넣는 줄은 내 말풍선이 아니라 작은 소식 줄이다
+  const intr = await js(`(() => { const r = activeLeaf().chat.el; return JSON.stringify({
+    말풍선: [...r.querySelectorAll('.ccv-msg.ccv-user')].map(e => e.textContent).join('|'),
+    소식: r.textContent.includes('여기서 멈췄습니다') }) })()`);
+  const ij = JSON.parse(intr || '{}');
+  ok('멈춤 표시는 내가 쓴 말로 보이지 않는다',
+    ij.소식 === true && !String(ij.말풍선).includes('Request interrupted'), intr);
+
   ok('꺾쇠 태그가 그대로 보이지 않는다', !rich.글.includes('<system-reminder>') && !rich.글.includes('<command-name>'),
     rich.글.includes('<') ? '태그 남음' : '깨끗');
   ok('숨겨야 할 귀띔은 빠지고 진짜 질문만 남는다', rich.글.includes('진짜 질문입니다') && !rich.글.includes('숨겨야 할 귀띔'));

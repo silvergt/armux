@@ -142,6 +142,8 @@ function run(args) {
   const INIT_ID = 'armux-init';
   toClaude({ type: 'control_request', request_id: INIT_ID, request: { subtype: 'initialize' } });
 
+  let stopSeq = 0; // 작업 멈추기 요청 번호 (control_request 마다 다른 id 가 있어야 한다)
+
   /* --------------------------- 권한 질문 ---------------------------- */
   const asked = new Map(); // 아직 답하지 않은 질문 (request_id → 무엇을 물었나)
 
@@ -243,8 +245,18 @@ function run(args) {
         const line = acc.slice(0, i).trim();
         acc = acc.slice(i + 1);
         if (!line) continue;
-        if (line === '__armux_stop__') { // 지금 작업을 멈춘다
-          try { child.kill('SIGINT'); } catch (e) { /* 이미 끝났으면 그만 */ }
+        /*
+         * 지금 돌고 있는 작업만 멈춘다 — 세션은 그대로 둔다.
+         * 예전에는 SIGINT 를 보냈는데, 헤드리스 claude 는 그걸 받으면 아예 끝나 버려서
+         * "Esc 한 번에 세션이 사라지는" 꼴이 됐다. 흐름 위의 interrupt 로 보낸다.
+         */
+        if (line === '__armux_stop__') {
+          stopSeq += 1;
+          toClaude({
+            type: 'control_request',
+            request_id: `armux-stop-${stopSeq}`,
+            request: { subtype: 'interrupt' }
+          });
           continue;
         }
         /*
