@@ -161,7 +161,7 @@ window.ClaudeChat = (function () {
           ? tops.filter((y) => y < here - 8).pop()
           : tops.find((y) => y > here + 24);
       if (target === undefined) return;
-      log.scrollTop = Math.max(0, target - 12);
+      scrollLog(Math.max(0, target - 12));
       newBtn.classList.toggle('hidden', atBottom());
     }
     jumpUp.addEventListener('click', () => jumpTo(-1));
@@ -222,7 +222,7 @@ window.ClaudeChat = (function () {
     newBtn.className = 'ccv-new hidden';
     newBtn.textContent = '새 글 ↓';
     newBtn.addEventListener('click', () => {
-      log.scrollTop = log.scrollHeight;
+      scrollLog(log.scrollHeight);
       newBtn.classList.add('hidden');
     });
 
@@ -353,7 +353,7 @@ window.ClaudeChat = (function () {
       const stick = atBottom();
       const keep = log.scrollTop;
       redrawAll(stick);
-      if (!stick) log.scrollTop = keep;
+      if (!stick) scrollLog(keep);
     });
 
     /** 지금까지 받은 메시지로 화면을 처음부터 다시 그린다 */
@@ -369,7 +369,7 @@ window.ClaudeChat = (function () {
       mainCtx.group = null;
       for (const it of all) addItem(it);
       log.appendChild(work);
-      if (toBottom) log.scrollTop = log.scrollHeight;
+      if (toBottom) scrollLog(log.scrollHeight);
     }
 
     /** 바닥에 붙어 있었는지 (새 글이 와도 읽던 자리를 뺏지 않는다) */
@@ -976,11 +976,13 @@ window.ClaudeChat = (function () {
       syncEmpty();
       items = items.concat(newItems);
       if (stick) {
-        log.scrollTop = log.scrollHeight;
+        scrollLog(log.scrollHeight);
         newBtn.classList.add('hidden');
       } else {
         newBtn.classList.remove('hidden'); // 위를 보는 중 — 새 글이 왔다고만 알린다
       }
+      // 아직 화면을 못 채웠으면 앞엣것을 더 가져온다 (스크롤이 없으면 올릴 수가 없다)
+      setTimeout(fillView, 0);
     }
 
     /* ------------------------------- 불러오기 ------------------------------ */
@@ -991,6 +993,7 @@ window.ClaudeChat = (function () {
       offset = -1;
       topOffset = null;
       atStart = false;
+      fillTries = 0;
       more.classList.add('hidden');
       items = [];
       seen.clear();
@@ -1195,7 +1198,7 @@ window.ClaudeChat = (function () {
           for (const it of older) addItem(it, frag, olderCtx);
           log.insertBefore(frag, more.nextSibling);
           items = older.concat(items);
-          log.scrollTop = keep + (log.scrollHeight - before);
+          scrollLog(keep + (log.scrollHeight - before));
         }
       } catch (e) {
         /* 못 불러와도 아래 대화는 그대로 */
@@ -1205,18 +1208,62 @@ window.ClaudeChat = (function () {
       }
     }
     more.addEventListener('click', loadOlder);
+
     /*
-     * 사람이 직접 위로 올렸을 때만 그 앞을 더 불러온다.
-     * 그냥 "맨 위에 있다" 로 판단하면, 대화가 짧아 스크롤이 생기지 않는 경우에도
-     * 계속 불러오게 된다.
+     * 화면을 다 못 채웠는데 앞에 더 남아 있으면 스스로 더 불러온다.
+     *
+     * 짧은 대화에서는 스크롤이 생기지 않아 사람이 위로 올릴 길이 없다. 그러면 위에
+     * "이전 대화 더 보기" 가 떠 있어도 **손으로 눌러야만** 볼 수 있었다.
+     * 채워질 때까지(또는 기록의 처음까지) 몇 번 더 가져온다.
+     */
+    let fillTries = 0;
+    function fillView() {
+      if (dead || atStart || loadingOlder || topOffset == null || !file) return;
+      if (log.scrollHeight > log.clientHeight + 8) { // 이미 넘친다 — 사람이 올리면 된다
+        fillTries = 0;
+        return;
+      }
+      if (fillTries >= 20) return; // 안전장치: 끝없이 부르지 않는다
+      fillTries += 1;
+      Promise.resolve(loadOlder()).then(() => {
+        if (!dead) setTimeout(fillView, 60);
+      });
+    }
+    /*
+     * 위로 올리면 그 앞을 더 불러온다.
+     *
+     * 예전에는 "스크롤이 위로 움직였을 때" 만 불러왔는데, 대화가 짧으면 그 움직임이
+     * 아예 오지 않아 영영 안 불러왔다. 두 가지가 겹친 탓이다.
+     *   1. 바닥으로 내리는 것은 우리(프로그램)인데 lastScrollTop 을 안 맞춰 놔서,
+     *      사람이 처음 위로 올린 한 번이 "내려간 것" 으로 잘못 읽혔다.
+     *   2. 내용이 화면을 못 채우면 스크롤 이벤트 자체가 없다 — 휠을 아무리 굴려도
+     *      scroll 이 일어나지 않는다.
+     * 그래서 (1) 자리를 옮길 때마다 같이 맞추고, (2) 맨 위에서는 휠만으로도 받고,
+     * (3) 화면을 못 채우면 채워질 때까지 스스로 더 불러온다.
      */
     let lastScrollTop = 0;
+
+    /** 스크롤 자리를 옮긴다 (마지막 자리 기록도 함께 맞춘다) */
+    function scrollLog(top) {
+      log.scrollTop = top;
+      lastScrollTop = log.scrollTop;
+    }
+
     log.addEventListener('scroll', () => {
       const up = log.scrollTop < lastScrollTop;
       lastScrollTop = log.scrollTop;
       if (atBottom()) newBtn.classList.add('hidden');
-      if (up && log.scrollTop < 40) loadOlder();
+      // 맨 위에 닿았으면 올라온 방향을 따지지 않는다 (첫 한 번을 놓치지 않게)
+      if (log.scrollTop <= 0 || (up && log.scrollTop < 40)) loadOlder();
     });
+
+    /*
+     * 스크롤이 생기지 않거나 이미 맨 위일 때는 scroll 이 오지 않는다 — 휠로 받는다.
+     * (터치패드의 관성까지 들어오므로 너무 자주 부르지 않게 loadOlder 가 스스로 막는다)
+     */
+    log.addEventListener('wheel', (e) => {
+      if (e.deltaY < 0 && log.scrollTop <= 0) loadOlder();
+    }, { passive: true });
 
     function updateState() {
       const busy = streamBusy || (opts.isBusy && opts.isBusy());
@@ -1309,7 +1356,7 @@ window.ClaudeChat = (function () {
       const busy = Boolean(line || busyHint);
 
       const stick = atBottom();
-      const after = () => { if (stick) log.scrollTop = log.scrollHeight; };
+      const after = () => { if (stick) scrollLog(log.scrollHeight); };
 
       if (busy) {
         if (!turnStart) turnStart = Date.now();

@@ -347,6 +347,69 @@ app.whenReady().then(async () => {
     const after = await js(`activeLeaf().chat.el.querySelectorAll('.ccv-msg').length`);
     ok('눌러서 이전 대화를 더 불러온다', after > before, `${before} → ${after}`);
     ok('더 불러와도 최신 대화는 그대로 있다', await js(`activeLeaf().chat.el.textContent.includes('답변 120')`));
+
+    /* --------- 손으로 누르지 않아도 위로 올리면 불러와야 한다 --------- */
+    /*
+     * 신고: 대화가 짧으면 위로 아무리 올려도 앞엣것이 안 불러와진다.
+     * 까닭 둘.
+     *   1. 바닥으로 내리는 것은 프로그램인데 "마지막 스크롤 자리" 를 안 맞춰 놔서,
+     *      사람이 **처음** 위로 올린 한 번이 "내려간 것" 으로 잘못 읽혔다. 짧은 대화는
+     *      그 한 번에 맨 위까지 닿아 버려 두 번째 기회가 없다.
+     *   2. 내용이 화면을 못 채우면 scroll 이벤트 자체가 오지 않는다 (휠만 돈다).
+     */
+    const LONG = path.join(path.dirname(FIXTURE), 'long.jsonl');
+    {
+      const many = [];
+      for (let i = 1; i <= 400; i++) {
+        many.push(JSON.stringify({ type: 'user', uuid: `g-u${i}`, message: { role: 'user', content: `물음 ${i}` } }));
+        many.push(JSON.stringify({ type: 'assistant', uuid: `g-a${i}`,
+          message: { role: 'assistant', content: [{ type: 'text', text: `대답 ${i}` }] } }));
+      }
+      fs.writeFileSync(LONG, many.join('\n') + '\n');
+    }
+
+    /*
+     * 따로 띄운 채팅 하나 (앞 사례의 상태를 물려받지 않게).
+     * position:fixed 로 두면 offsetParent 가 null 이라 채팅이 "가려졌다" 고 보고
+     * 폴링을 쉰다 — 그냥 크기만 준다.
+     */
+    const openChat = async (name, style) => {
+      await js(`(() => { const c = window.ClaudeChat.create({
+          sessionId: () => activeLeaf().sessionId,
+          fixedFile: () => ${JSON.stringify(LONG)},
+          send: () => ({ ok: true }), write: () => {}, isReady: () => true,
+          onBackToTerminal: () => {} });
+        c.el.style.cssText = ${JSON.stringify(style)};
+        document.body.appendChild(c.el);
+        window[${JSON.stringify(name)}] = c; return true })()`);
+      await sleep(4500);
+    };
+
+    // (1) 맨 위에 한 번에 닿아도 불러온다 (방향 판정에 걸려 놓치지 않는다)
+    await openChat('__topChat', 'width:900px;height:500px');
+    const t1 = await js(`window.__topChat.el.querySelectorAll('.ccv-msg').length`);
+    await js(`(() => { const log = window.__topChat.el.querySelector('.ccv-log');
+      log.scrollTop = 0; log.dispatchEvent(new Event('scroll')); return true })()`);
+    await sleep(3000);
+    const t2 = await js(`window.__topChat.el.querySelectorAll('.ccv-msg').length`);
+    ok('맨 위로 올리면 (한 번에 닿아도) 더 불러온다', t2 > t1, `${t1} → ${t2}`);
+
+    /*
+     * (휠로도 받는 길이 코드에 있지만 여기서는 재지 않는다 — 한 번 불러오고 나면
+     *  화면이 더 이상 맨 위가 아니라 그 조건에 닿지 않는다. 그 길이 실제로 필요한
+     *  상황인 "스크롤이 아예 없는 화면" 은 아래 (2) 에서 본다)
+     */
+    await js(`(() => { window.__topChat.dispose(); window.__topChat.el.remove(); return true })()`);
+
+    // (2) 스크롤이 아예 생기지 않는 화면이면 스스로 채운다 (사람이 올릴 길이 없다)
+    await openChat('__tallChat', 'width:900px;height:30000px');
+    await sleep(3000); // 채우는 데 몇 번 더 걸린다
+    const tall = JSON.parse((await js(`(() => { const r = window.__tallChat.el, log = r.querySelector('.ccv-log');
+      return JSON.stringify({ 수: r.querySelectorAll('.ccv-msg').length,
+        스크롤있나: log.scrollHeight > log.clientHeight + 8 }) })()`)) || '{}');
+    ok('스크롤이 안 생기는 화면에서는 스스로 더 불러와 채운다',
+      tall.수 > 70, JSON.stringify(tall));
+    await js(`(() => { window.__tallChat.dispose(); window.__tallChat.el.remove(); return true })()`);
   }
 
   // 위를 읽는 중에 새 글이 오면 끌어내리지 않고 알려만 준다
