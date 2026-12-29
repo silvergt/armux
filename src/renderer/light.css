@@ -20,6 +20,17 @@ html.ui-light {
   --ok: #1a7f37;
 }
 
+/*
+ * 물음에서 고르는 자리 — 어두운 바탕에서는 반투명 노랑이지만, 흰 바탕에서는
+ * 그대로 두면 탁해 보인다. 밝은 모드용 색을 따로 둔다.
+ */
+html.ui-light {
+  --pick-bg: #fff8e1;
+  --pick-bg-hover: #fff1c4;
+  --pick-bd: #e4cf93;
+  --pick-ink: #9a6b00;
+}
+
 /* 시계의 나라 표시는 어두운 바탕용 검은 테두리를 쓴다 — 밝은 바탕에서는 뺀다 */
 html.ui-light .clock-zone {
   text-shadow: none;

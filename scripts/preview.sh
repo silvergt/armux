@@ -24,7 +24,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 RUN=/root/.armux-preview
 DISP=:98
-GEOM=1180x760x24            # 앱 기본 창 크기와 같게 (창 관리자 없이 꽉 차도록)
+GEOM=${ARMUX_PREVIEW_GEOM:-1920x1080x24}   # FHD. 창 관리자가 없으므로 앱 창은 아래에서 직접 늘린다
 VNC_PORT=5998
 WEB_PORT=8896
 NOVNC=/usr/share/novnc
@@ -58,6 +58,20 @@ start() {
     >"$RUN/app.log" 2>&1 &
   echo $! > "$(pidfile app)"
   sleep 3
+
+  # 창 관리자가 없어 앱 창이 기본 크기(1180x760)로 화면 한구석에 뜬다.
+  # 화면 전체를 쓰도록 직접 늘린다 (xdotool 이 없으면 그냥 작은 창으로 둔다).
+  WPX=${GEOM%x*}                       # 1920x1080x24 → 1920x1080
+  if command -v xdotool >/dev/null 2>&1; then
+    for _ in 1 2 3 4 5; do
+      WID=$(DISPLAY="$DISP" xdotool search --name 'Armux Terminal' 2>/dev/null | tail -1)
+      [ -n "$WID" ] && break
+      sleep 1
+    done
+    if [ -n "${WID:-}" ]; then
+      DISPLAY="$DISP" xdotool windowmove "$WID" 0 0 windowsize "$WID" "${WPX%x*}" "${WPX#*x}" 2>/dev/null
+    fi
+  fi
 
   # 화면을 VNC 로 (바깥에는 열지 않는다 — -localhost)
   x11vnc -display "$DISP" -rfbport "$VNC_PORT" -localhost -forever -shared \

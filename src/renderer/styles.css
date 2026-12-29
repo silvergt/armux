@@ -12,6 +12,11 @@
   --danger: #ff6b6b;
   --ok: #4ec9a8;
   --sidebtn-w: 104px; /* 좌측 상단 "메모"·"파일" 버튼 공통 너비 */
+  /* 물음에서 "고르는 자리" — 선택지와 직접 적는 칸이 한눈에 묶여 보이게 옅은 노랑 */
+  --pick-bg: rgba(224, 179, 58, 0.1);
+  --pick-bg-hover: rgba(224, 179, 58, 0.2);
+  --pick-bd: rgba(224, 179, 58, 0.4);
+  --pick-ink: #e0b33a;
 }
 
 * {
@@ -4862,4 +4867,1377 @@ html.ui-light .ccv-readbtn { background: #fff; border-color: rgba(0, 0, 0, 0.08)
   .ccv-msg, .ccv-foot, .ccv-ask { padding-left: 10px; padding-right: 10px; }
   .ccv-head { padding: 5px 10px; }
   .ccv-user .ccv-blocks { max-width: 90%; }
+}
+
+/* --------------------------------- 할 일 판 --------------------------------- */
+/*
+ * 판 안에 들어가는 화면이라 바탕·칸은 파일 탐색기(.ex-*)와 같은 꼴을 쓴다.
+ * 색은 모두 변수로 쓴다 — 밝은 모드(lighttheme.js)가 알아서 뒤집는다.
+ */
+
+.todo {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  outline: none;
+  overflow: hidden;
+}
+.todo.hidden {
+  display: none;
+}
+
+.tb-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.tb-title {
+  font-weight: 600;
+  padding: 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tb-where {
+  margin-left: auto;
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-family: Menlo, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 45%;
+}
+.tb-agents {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fg-dim);
+  font-size: 12px;
+  margin-right: auto;
+  padding-left: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tb-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--fg-dim);
+}
+.tb-dot.run {
+  background: var(--ok);
+  box-shadow: 0 0 6px var(--ok);
+}
+.tb-dot.wait {
+  background: #c9a227;
+}
+
+.tb-note {
+  flex: none;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  border-top: 1px solid var(--border);
+  min-height: 22px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tb-note.bad {
+  color: var(--danger);
+}
+.tb-note:empty {
+  display: none;
+}
+
+/* ------------------------------- 프로젝트 목록 ------------------------------- */
+
+.tb-plist {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+  align-content: start;
+}
+.tb-pcard {
+  text-align: left;
+  background: var(--chrome-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  color: var(--fg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.tb-pcard:hover {
+  border-color: var(--accent);
+}
+.tb-pcard-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tb-pname {
+  font-weight: 600;
+  font-size: 13.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tb-pcounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.tb-count {
+  font-size: 11px;
+  color: var(--fg-dim);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1px 7px;
+}
+.tb-count.s-doing {
+  color: var(--accent);
+  border-color: var(--accent-dim);
+}
+.tb-count.s-blocked {
+  color: var(--danger);
+}
+.tb-count.s-done {
+  color: var(--ok);
+}
+.tb-chip {
+  font-size: 10.5px;
+  border-radius: 10px;
+  padding: 1px 7px;
+  flex: none;
+}
+.tb-chip.run {
+  background: var(--ok);
+  color: #06281e;
+}
+.tb-chip.draft {
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+}
+
+.tb-empty {
+  padding: 28px 24px;
+  color: var(--fg-dim);
+}
+.tb-empty-title {
+  font-size: 14px;
+  color: var(--fg);
+  margin-bottom: 6px;
+}
+.tb-empty-desc {
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--fg-dim);
+  padding: 10px 12px;
+}
+
+/* ---------------------------------- 폼 ---------------------------------- */
+
+.tb-form {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px 20px;
+  max-width: 760px;
+}
+.tb-field {
+  margin-bottom: 10px;
+}
+.tb-label {
+  display: block;
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  margin-bottom: 3px;
+}
+.tb-input {
+  width: 100%;
+  background: #0f1115;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--fg);
+  padding: 6px 8px;
+  font-size: 12.5px;
+  font-family: inherit;
+  outline: none;
+  user-select: text;
+  resize: vertical;
+}
+.tb-input:focus {
+  border-color: var(--accent);
+}
+.tb-area {
+  line-height: 1.6;
+}
+.tb-optrow {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.tb-sel {
+  background: #0f1115;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--fg);
+  padding: 5px 8px;
+  font-size: 12px;
+  font-family: inherit;
+}
+.tb-hint {
+  font-size: 11.5px;
+  line-height: 1.75;
+  color: var(--fg-dim);
+  background: var(--chrome-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+.tb-row,
+.tb-row-end {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.tb-row-end {
+  justify-content: flex-end;
+}
+
+/* ------------------------------- 개요 전달 화면 ------------------------------- */
+.tb-step {
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--fg-dim);
+  margin-bottom: 8px;
+}
+
+/* ---------------------------------- 할 일판 ---------------------------------- */
+.todo.narrow .tb-left,
+.todo.narrow .tb-right {
+  flex: none;
+}
+
+.tb-todos {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 0;
+}
+.tb-todo {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.tb-todo:hover {
+  background: var(--chrome-2);
+}
+.tb-todo.s-done .tb-todo-title {
+  color: var(--fg-dim);
+  text-decoration: line-through;
+}
+.tb-todo-mid {
+  flex: 1;
+  min-width: 0;
+}
+.tb-todo-title {
+  font-size: 13px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.tb-todo-sub {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--fg-dim);
+  margin-top: 2px;
+}
+.tb-who {
+  color: var(--accent);
+}
+.tb-todo-detail {
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  line-height: 1.6;
+  margin-top: 3px;
+  white-space: pre-wrap;
+}
+.tb-todo-note {
+  font-size: 11.5px;
+  color: #d9a441;
+  margin-top: 3px;
+  line-height: 1.6;
+}
+.tb-todo-right {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  opacity: 0.35;
+}
+.tb-todo:hover .tb-todo-right,
+.tb-todo.s-blocked .tb-todo-right {
+  opacity: 1;
+}
+/* 결과로 바로가기는 늘 또렷하게 보인다 (이것 때문에 이 줄을 본다) */
+.tb-todo-right .ex-btn.on {
+  opacity: 1;
+}
+.todo.very-narrow .tb-todo-right .ex-btn:not(.on) {
+  display: none;
+}
+
+.tb-badge {
+  flex: none;
+  font-size: 10.5px;
+  border-radius: 10px;
+  padding: 2px 7px;
+  margin-top: 2px;
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+.tb-badge.s-doing {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.tb-badge.s-blocked {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.tb-badge.s-done {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.tb-badge.s-review {
+  border-color: #c9a227;
+  color: #d9a441;
+}
+
+.tb-add {
+  flex: none;
+  border-top: 1px solid var(--border);
+  padding: 7px 10px 4px;
+}
+.tb-add .tb-row-end {
+  margin: 4px 0 0;
+}
+.tb-add-input {
+  font-size: 12.5px;
+}
+
+/* --------------------------------- 공유 보드 --------------------------------- */
+
+.tb-boardhint {
+  flex: none;
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--fg-dim);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.tb-post {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.tb-post-head {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  background: none;
+  border: none;
+  color: var(--fg);
+  font-size: 12.5px;
+}
+.tb-post-head:hover {
+  background: var(--chrome-2);
+}
+.tb-post.open .tb-post-head {
+  background: var(--chrome-2);
+}
+.tb-post-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tb-post-meta {
+  flex: none;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.tb-kind {
+  flex: none;
+  font-size: 10.5px;
+  border-radius: 10px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+.tb-kind.k-result {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.tb-kind.k-question {
+  border-color: #c9a227;
+  color: #d9a441;
+}
+.tb-kind.k-decision {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.tb-post-body {
+  padding: 2px 12px 12px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  user-select: text;
+  overflow-x: auto;
+}
+.tb-post-body pre {
+  background: var(--chrome-2);
+  padding: 8px 10px;
+  border-radius: 6px;
+  overflow-x: auto;
+}
+
+/* ---------------------------------- 작은 창 ---------------------------------- */
+
+.tb-modal-back {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 20;
+}
+.tb-modal {
+  width: min(560px, 92%);
+  max-height: 86%;
+  overflow-y: auto;
+  background: var(--chrome);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+.tb-modal-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+/*
+ * 마크다운 글(AI 가 쓴 개요 · 칠판 글)은 판 안에 들어가는 작은 글이다.
+ * 기본 제목 크기는 쪽 전체를 쓰는 글용이라 여기서는 너무 크다.
+ */
+.tb-info-text h1,
+.tb-post-body h1 {
+  font-size: 15px;
+  margin: 10px 0 4px;
+}
+.tb-info-text h2,
+.tb-post-body h2 {
+  font-size: 13.5px;
+  margin: 10px 0 3px;
+  color: var(--fg-dim);
+}
+.tb-info-text h3,
+.tb-info-text h4,
+.tb-post-body h3,
+.tb-post-body h4 {
+  font-size: 12.5px;
+  margin: 8px 0 3px;
+}
+.tb-info-text p,
+.tb-post-body p {
+  margin: 4px 0;
+}
+.tb-info-text ul,
+.tb-info-text ol,
+.tb-post-body ul,
+.tb-post-body ol {
+  margin: 4px 0;
+  padding-left: 20px;
+}
+.tb-info-text li,
+.tb-post-body li {
+  margin: 2px 0;
+}
+.tb-info-text pre,
+.tb-info-text code,
+.tb-post-body code {
+  font-size: 11.5px;
+}
+
+/* ----------------------------- AI 공유보드 — 칸 ----------------------------- */
+
+.tb-tabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 0 6px;
+  background: var(--chrome-2);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tb-tabs::-webkit-scrollbar {
+  display: none;
+}
+.tb-tabs.hidden {
+  display: none;
+}
+.tb-tab {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 12px;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--fg-dim);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.tb-tab:hover {
+  color: var(--fg);
+}
+.tb-tab.on {
+  color: var(--fg);
+  border-bottom-color: var(--accent);
+}
+.tb-tab-n {
+  font-size: 10.5px;
+  border-radius: 10px;
+  padding: 0 6px;
+  background: rgba(127, 135, 146, 0.25);
+  color: var(--fg-dim);
+}
+.tb-tab.on .tb-tab-n {
+  background: var(--accent-dim);
+  color: #fff;
+}
+/* 답을 기다리는 질문이 있으면 눈에 띄게 */
+.tb-tab.hot .tb-tab-n {
+  background: #c9a227;
+  color: #2a1f00;
+}
+
+.tb-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.tb-list-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 0 8px;
+}
+.tb-section {
+  margin: 14px 10px 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  text-transform: none;
+  letter-spacing: 0.3px;
+}
+.tb-pwhen {
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+.tb-chip.ask {
+  background: #c9a227;
+  color: #2a1f00;
+}
+.ex-btn.tiny {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.tb-pathrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 10px;
+}
+.tb-pathtext {
+  font-family: Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 상태 딱지 — 답 기다림 · 완료 */
+.tb-badge.s-waiting {
+  border-color: #c9a227;
+  color: #d9a441;
+}
+.tb-badge.s-archived {
+  opacity: 0.6;
+}
+.tb-todo.s-archived .tb-todo-title {
+  color: var(--fg-dim);
+}
+
+/* --------------------------------- 질문 --------------------------------- */
+
+.tb-q {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.tb-q-head {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: none;
+  border: none;
+  color: var(--fg);
+  font-size: 12.5px;
+}
+.tb-q-head:hover,
+.tb-q.open .tb-q-head {
+  background: var(--chrome-2);
+}
+.tb-qmark {
+  flex: none;
+  font-size: 10.5px;
+  border-radius: 10px;
+  padding: 1px 8px;
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+.tb-qmark.open {
+  border-color: #c9a227;
+  color: #2a1f00;
+  background: #c9a227;
+}
+.tb-q-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tb-q-body {
+  padding: 4px 12px 14px;
+}
+.tb-q-origin {
+  background: var(--chrome-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+.tb-q-origin-h {
+  font-size: 11px;
+  color: var(--fg-dim);
+  margin-bottom: 3px;
+}
+.tb-q-origin-t {
+  font-size: 13px;
+}
+.tb-q-origin-d {
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  line-height: 1.6;
+  margin-top: 3px;
+  white-space: pre-wrap;
+}
+.tb-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.tb-msg {
+  border-left: 2px solid var(--border);
+  padding-left: 10px;
+}
+.tb-msg.me {
+  border-left-color: var(--accent);
+}
+.tb-msg-who {
+  font-size: 11px;
+  color: var(--fg-dim);
+  margin-bottom: 2px;
+}
+.tb-msg-text {
+  font-size: 12.5px;
+  line-height: 1.7;
+  user-select: text;
+}
+.tb-msg-text p {
+  margin: 3px 0;
+}
+.tb-msg-text pre {
+  background: var(--chrome-2);
+  padding: 8px 10px;
+  border-radius: 6px;
+  overflow-x: auto;
+  font-size: 11.5px;
+}
+
+/* ------------------------------ Agent 공유보드 ------------------------------ */
+
+.tb-info {
+  margin: 6px 10px;
+  background: var(--chrome-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px 10px;
+}
+.tb-info-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.tb-info-key {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tb-info-text {
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #c9ced6;
+  user-select: text;
+  overflow-x: auto;
+}
+
+/* ------------------------- 두 쪽 나란히 (진행중/질문 · 완료/리포트) ------------------------- */
+
+.tb-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 1px;
+  background: var(--border);
+}
+.todo.narrow .tb-split {
+  flex-direction: column;
+  overflow-y: auto;
+}
+.tb-col {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.tb-col.main {
+  flex: 1.35;
+}
+.tb-col.side {
+  flex: 1;
+}
+.todo.narrow .tb-col {
+  flex: none;
+  min-height: 240px;
+}
+.tb-colhead {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px;
+  background: var(--chrome-2);
+  border-bottom: 1px solid var(--border);
+}
+.tb-colhead-in {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+.tb-colhead-t {
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--fg-dim);
+}
+/* "사용자 결정 필요" 거르개 */
+.tb-check {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.tb-check input {
+  margin: 0;
+}
+.tb-check:hover {
+  color: var(--fg);
+}
+
+/* 노란 물음표 — 사람이 답해야 할 것이 있다는 표시 */
+.tb-qicon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #e0b33a;
+  color: #2a1f00;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.tb-qicon.row {
+  margin-top: 3px;
+}
+.tb-tab-n.hot {
+  background: #e0b33a;
+  color: #2a1f00;
+}
+
+/* 답을 기다리는 줄은 바탕을 노랗게 */
+.tb-todo.needs-ask {
+  background: rgba(224, 179, 58, 0.14);
+  border-left: 2px solid #e0b33a;
+  cursor: pointer;
+}
+.tb-todo.needs-ask:hover {
+  background: rgba(224, 179, 58, 0.22);
+}
+.tb-todo.needs-ask .tb-todo-right {
+  opacity: 1;
+}
+/* 오른쪽에서 열어 둔 줄 */
+.tb-todo.sel {
+  background: var(--chrome-2);
+  border-left: 2px solid var(--accent);
+}
+.tb-todo.s-archived {
+  cursor: pointer;
+}
+
+/* ------------------------------ 물음 — 골라서 답하기 ------------------------------ */
+
+.tb-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+/* 고르는 자리는 옅은 노랑으로 묶어, 읽는 글과 "내가 정할 것" 이 한눈에 갈리게 한다 */
+.tb-choices {
+  background: var(--pick-bg);
+  border: 1px solid var(--pick-bd);
+  border-radius: 10px;
+  padding: 10px;
+}
+.tb-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  text-align: left;
+  width: 100%;
+  padding: 9px 12px;
+  background: var(--bg);
+  border: 1px solid var(--pick-bd);
+  border-radius: 8px;
+  color: var(--fg);
+  font-size: 13px;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.tb-choice:hover {
+  border-color: var(--pick-ink);
+  background: var(--pick-bg-hover);
+}
+.tb-choice.free {
+  border-style: dashed;
+}
+.tb-choice-n {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--pick-bd);
+  color: var(--pick-ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  margin-top: 1px;
+}
+.tb-choice:hover .tb-choice-n {
+  border-color: var(--pick-ink);
+  background: var(--pick-ink);
+  color: #2a1f00;
+}
+/* 직접 적는 칸도 같은 자리에 있다는 것이 보이게 */
+.tb-choices .tb-input {
+  background: var(--bg);
+  border-color: var(--pick-bd);
+}
+.tb-choices .tb-input:focus {
+  border-color: var(--pick-ink);
+}
+.tb-choice-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.tb-choice-label {
+  font-weight: 600;
+  line-height: 1.5;
+}
+.tb-choice-detail {
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  line-height: 1.6;
+}
+
+/* --------------------------------- 표 --------------------------------- */
+
+/*
+ * 머리줄과 줄들이 같은 칸 나눔을 쓰도록, 칸 너비는 표 바깥쪽(.tb-table.cols-*)에서 정한다.
+ * 그래야 세로줄이 어긋나지 않는다.
+ */
+.tb-table {
+  display: block;
+}
+.tb-table .tb-thead,
+.tb-table .tb-todo,
+.tb-table .tb-post-head,
+.tb-table .tb-q-head,
+.tb-table .tb-info-head {
+  display: grid;
+  gap: 8px;
+  align-items: start;
+}
+/*
+ * 단추 칸은 고정 너비로 둔다. max-content 로 두면 머리줄(단추 없음)과 줄(단추 있음)이
+ * 서로 다른 너비를 잡아 세로줄이 어긋난다 — 둘은 별개의 grid 이기 때문이다.
+ */
+.tb-table.cols-todo .tb-thead,
+.tb-table.cols-todo .tb-todo {
+  grid-template-columns: 92px minmax(0, 1fr) 124px 248px;
+}
+.tb-table.cols-q .tb-thead,
+.tb-table.cols-q .tb-q-head {
+  grid-template-columns: 74px minmax(0, 1fr) 124px;
+  align-items: center;
+}
+.tb-table.cols-post .tb-thead,
+.tb-table.cols-post .tb-post-head {
+  grid-template-columns: minmax(0, 1fr) 124px;
+  align-items: center;
+}
+.tb-table.cols-info .tb-thead,
+.tb-table.cols-info .tb-info-head {
+  grid-template-columns: minmax(0, 1fr) 124px 34px;
+  align-items: center;
+}
+/* 좁아지면 작업시각 칸을 줄인다 (없애지는 않는다 — 줄 세우기에 쓴다) */
+.todo.very-narrow .tb-table.cols-todo .tb-thead,
+.todo.very-narrow .tb-table.cols-todo .tb-todo {
+  grid-template-columns: 70px minmax(0, 1fr) 92px 120px;
+}
+
+.tb-thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 4px 10px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+.tb-th {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  text-align: left;
+  white-space: nowrap;
+}
+button.tb-th:hover {
+  color: var(--fg);
+}
+.tb-th.on {
+  color: var(--accent);
+}
+.tb-th-ar {
+  font-size: 8px;
+  line-height: 1;
+}
+
+/* 표 안의 칸들 */
+.tb-cell-st {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.tb-cell-when {
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding-top: 2px;
+}
+.tb-table .tb-badge {
+  margin-top: 0;
+}
+
+/* 검색칸 */
+.tb-search {
+  flex: none;
+  width: 190px;
+  background: #0f1115;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  color: var(--fg);
+  padding: 4px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+  user-select: text;
+}
+.tb-search:focus {
+  border-color: var(--accent);
+  width: 240px;
+}
+.todo.very-narrow .tb-search {
+  width: 110px;
+}
+
+/* 검색칸과 그 안의 지우기 단추 */
+.tb-searchbox {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+.tb-search-x {
+  position: absolute;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--border);
+  color: var(--fg-dim);
+  font-size: 10px;
+  line-height: 1;
+}
+.tb-search-x:hover {
+  color: var(--fg);
+}
+.tb-search-x.hidden {
+  display: none;
+}
+.tb-searchbox .tb-search {
+  padding-right: 26px;
+}
+
+/* 답은 갔고 작업자가 다시 가져가기를 기다리는 줄 */
+.tb-badge.s-sent {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.tb-todo.sent {
+  border-left: 2px solid var(--accent-dim);
+  cursor: pointer;
+}
+.tb-todo.sent:hover {
+  background: var(--chrome-2);
+}
+
+/* ------------------------ 오른쪽 칸의 작은 탭 · 진행상황 ------------------------ */
+
+/*
+ * 오른쪽 칸의 탭 — 위 칸 고르기(.tb-tab)와 같은 꼴로. 단추처럼 보이지 않게
+ * 테두리를 없애고 밑줄 하나로만 지금 보는 것을 표시한다. 음수 여백은 탭이
+ * 머리줄의 아래선까지 닿게 해, 밑줄과 그 선이 한 줄로 이어지게 하려는 것이다.
+ */
+.tb-colhead-in.tabs {
+  gap: 2px;
+  align-items: stretch;
+  margin: -5px -10px -6px;
+}
+.tb-stab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  background: none;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--fg-dim);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.tb-stab:hover {
+  color: var(--fg);
+}
+.tb-stab.on {
+  color: var(--fg);
+  border-bottom-color: var(--accent);
+}
+
+/* 오른쪽 칸이 어느 일의 것인지 */
+.tb-selhead {
+  padding: 7px 12px 3px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 7px;
+}
+
+.tb-prog {
+  display: flex;
+  flex-direction: column;
+}
+.tb-prog-item {
+  padding: 7px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.tb-prog-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.tb-prog-kind {
+  flex: none;
+  font-size: 10.5px;
+  border-radius: 10px;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  white-space: nowrap;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tb-prog-kind.k-text {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.tb-prog-kind.k-result {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.tb-prog-text {
+  font-size: 12.5px;
+  line-height: 1.7;
+  user-select: text;
+  overflow-x: auto;
+}
+.tb-prog-text p {
+  margin: 3px 0;
+}
+.tb-prog-text pre {
+  background: var(--chrome-2);
+  padding: 7px 9px;
+  border-radius: 6px;
+  overflow-x: auto;
+  font-size: 11.5px;
+}
+/* 생각과 도구는 한 발짝 뒤로 — 말과 마무리가 먼저 읽히게 */
+.tb-prog-item.k-thinking .tb-prog-text,
+.tb-prog-item.k-tool .tb-prog-text {
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+.tb-prog-item.k-tool .tb-prog-text {
+  font-family: Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* 오른쪽 칸이 보고 있는 줄을 또렷하게 (답 기다림·답 보냄 색과 겹치지 않게 그림자로) */
+.tb-todo.sel {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.tb-todo.sel .tb-todo-title {
+  font-weight: 600;
+}
+
+/* 펼친 물음의 맨 위 — 무엇을 정해 줘야 하는지가 먼저 읽히게 */
+.tb-q-ask {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 6px 0 10px;
+  color: var(--fg);
+}
+
+/* 아직 결과를 안 열어 본 완료 작업 — 빨간 느낌표 */
+.tb-bang {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--danger);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.tb-bang.row {
+  margin-top: 3px;
+}
+.tb-badge.s-fresh {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.tb-todo.fresh .tb-todo-title {
+  font-weight: 600;
+}
+
+/* 완료된 일 칸의 리포트는 늘 펼쳐져 있다 — 접히지 않으니 눌리는 꼴로 보이지 않게 */
+.tb-post-head:disabled {
+  background: none;
+  cursor: default;
+}
+
+/* '진행중' 이지만 그 일을 들고 있던 작업자가 돌고 있지 않을 때 */
+.tb-badge.s-stalled {
+  border-color: var(--fg-dim);
+  color: var(--fg-dim);
+  opacity: 0.8;
+}
+
+/* ------------------------- 경로 잠금 · 바뀐 것 ------------------------- */
+
+.tb-todo-paths {
+  display: flex;
+  gap: 5px;
+  align-items: baseline;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--fg-dim);
+  margin-top: 3px;
+  word-break: break-all;
+}
+.tb-lockmark {
+  flex: none;
+  font-size: 10px;
+  opacity: 0.8;
+}
+/* 앞의 일이 그 경로를 들고 있어 못 가져가는 줄 */
+.tb-badge.s-waitpath {
+  border-color: var(--fg-dim);
+  color: var(--fg-dim);
+}
+
+.tb-change {
+  margin: 8px 12px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--chrome-2);
+  padding: 8px 10px;
+}
+.tb-change-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.tb-change-t {
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.tb-commit {
+  font-family: Menlo, Consolas, monospace;
+  font-size: 11px;
+  color: var(--fg-dim);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0 7px;
+}
+.tb-change-h .ex-btn {
+  margin-left: auto;
+}
+pre.tb-diff {
+  margin: 0;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fg-dim);
+  overflow-x: auto;
+  white-space: pre;
+  user-select: text;
+}
+
+.tb-flags {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+.tb-flag {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 12.5px;
+}
+.tb-flag input {
+  margin: 0;
+}
+.tb-flag-hint {
+  font-size: 11.5px;
+  color: var(--fg-dim);
 }

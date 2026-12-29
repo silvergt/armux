@@ -692,6 +692,7 @@ function createLeaf(tab, connect, options) {
     notes: null, // 메모장 (이 판을 메모로 전환할 때 만든다)
     aichat: null, // AI 채팅 (이 판을 AI 채팅으로 전환할 때 만든다)
     explorer: null, // 파일 탐색기 (이 판을 파일로 전환할 때 만든다)
+    todo: null, // 할 일 판 (이 판을 할 일로 전환할 때 만든다)
     connect
   };
 
@@ -1131,6 +1132,7 @@ function disposeLeaf(leaf) {
   if (leaf.notes) { try { leaf.notes.dispose(); } catch (e) {} leaf.notes = null; }
   if (leaf.aichat) { try { leaf.aichat.dispose(); } catch (e) {} leaf.aichat = null; }
   if (leaf.explorer) { try { leaf.explorer.dispose(); } catch (e) {} leaf.explorer = null; }
+  if (leaf.todo) { try { leaf.todo.dispose(); } catch (e) {} leaf.todo = null; }
   leaf.el.remove();
 }
 
@@ -1228,6 +1230,28 @@ function setLeafMode(leaf, mode, url, webExtra) {
       body.appendChild(leaf.explorer.el);
     }
     leaf.mode = 'explorer';
+  } else if (mode === 'todo') {
+    /*
+     * AI공유보드 — 이 판이 붙어 있는 **그 서버의** 보드를 연다.
+     * 프로젝트·할 일·리포트·질문·공유정보는 전부 서버에 있으므로, 서버마다 다른 목록이 뜬다.
+     */
+    const grp = state.groups.find((g) => g.id === leaf.groupId);
+    if (!leaf.todo) {
+      leaf.todo = window.TodoBoard.create({
+        hostLabel: grp ? grp.host.name : '',
+        // 이 판이 매인 서버. 셸이 아직 없으면 같은 그룹에서 살아 있는 세션을 빌려 쓴다
+        getTarget: () => {
+          const sid = leaf.sessionId || (grp ? anyReadySession(grp) : null);
+          return sid ? { sessionId: sid, label: grp ? grp.host.name : '' } : null;
+        },
+        // 새 프로젝트의 "작업 경로" 를 지금 터미널이 보고 있는 곳으로 채워 준다
+        getCwd: () => (leaf.probe && leaf.probe.cwd) || ''
+      });
+      body.appendChild(leaf.todo.el);
+    } else {
+      leaf.todo.refresh();
+    }
+    leaf.mode = 'todo';
   } else {
     leaf.mode = 'terminal';
     retryWebgl(leaf); // 터미널이 되었으니 GPU 로 그린다
@@ -1254,6 +1278,7 @@ function setLeafMode(leaf, mode, url, webExtra) {
   else if (leaf.mode === 'web') leaf.web.focus();
   else if (leaf.mode === 'ai') leaf.aichat.focus();
   else if (leaf.mode === 'notes') leaf.notes.focus();
+  else if (leaf.mode === 'todo') leaf.todo.focus();
   else if (leaf.mode === 'explorer') {
     if (leaf.explorer.focus) leaf.explorer.focus();
   } else {
@@ -3250,6 +3275,7 @@ function applyPaneBody(leaf) {
   if (leaf.notes) leaf.notes.el.classList.toggle('hidden', leaf.mode !== 'notes');
   if (leaf.aichat) leaf.aichat.el.classList.toggle('hidden', leaf.mode !== 'ai');
   if (leaf.explorer) leaf.explorer.el.classList.toggle('hidden', leaf.mode !== 'explorer');
+  if (leaf.todo) leaf.todo.el.classList.toggle('hidden', leaf.mode !== 'todo');
   if (leaf.chat) leaf.chat.el.classList.toggle('hidden', leaf.mode !== 'terminal' || !leaf.chatOpen);
   if (termHost && leaf.mode === 'terminal' && leaf.chatOpen) termHost.classList.add('hidden');
   syncChatButton(leaf);
@@ -3826,7 +3852,8 @@ function launcherItems(group) {
     { key: 'terminal', icon: '⌨', label: '터미널', desc: group && group.isLocal ? '이 PC 의 셸' : '이 서버의 셸' },
     { key: 'web', icon: '🌐', label: '웹페이지', desc: '판 안에서 열리는 브라우저' },
     { key: 'ai', icon: '✳', label: 'AI 채팅', desc: 'Claude · Codex 에게 물어보기' },
-    { key: 'notes', icon: '📝', label: '메모', desc: '간단한 기록' }
+    { key: 'notes', icon: '📝', label: '메모', desc: '간단한 기록' },
+    { key: 'todo', icon: '✓', label: 'AI공유보드', desc: '이 서버의 프로젝트 · 할 일 · AI 작업자' }
   ];
   items.push({
     key: 'explorer',
@@ -4852,7 +4879,9 @@ function serializeNode(node) {
       };
     }
     // 메모·파일 탐색기 판도 다음 실행 때 그대로 되살린다
-    if (node.mode === 'notes' || node.mode === 'explorer' || node.mode === 'ai') return { kind: 'leaf', mode: node.mode };
+    if (node.mode === 'notes' || node.mode === 'explorer' || node.mode === 'ai' || node.mode === 'todo') {
+      return { kind: 'leaf', mode: node.mode };
+    }
     return { kind: 'leaf' };
   }
   return {
@@ -4980,7 +5009,10 @@ function rebuildLayout(tab, group, node, schedule) {
     const leaf = createLeaf(tab, connect || {}, { mode: connect ? 'later' : 'orphan' });
     if (node && node.mode === 'web') {
       setLeafMode(leaf, 'web', node.url, { urls: node.urls, active: node.at }); // 웹 판(탭 포함) 복원
-    } else if (node && (node.mode === 'notes' || node.mode === 'explorer' || node.mode === 'ai')) {
+    } else if (
+      node &&
+      (node.mode === 'notes' || node.mode === 'explorer' || node.mode === 'ai' || node.mode === 'todo')
+    ) {
       // 셸도 함께 살려 두고(터미널로 돌아갈 수 있게) 화면만 메모/파일로 맞춘다
       if (connect) schedule(leaf);
       setTimeout(() => setLeafMode(leaf, node.mode), 500);
@@ -6455,6 +6487,7 @@ function openPaneModeMenu(leaf, ev) {
   items.push(row('🌐  웹페이지', 'web'));
   items.push(row('✳  AI 채팅', 'ai'));
   items.push(row('📝  메모', 'notes'));
+  items.push(row('✓  AI공유보드', 'todo'));
   items.push(row('📁  파일', 'explorer'));
 
   // 버튼 바로 아래에 펼친다 (위치를 못 재었으면 마우스 자리에)
@@ -6487,6 +6520,8 @@ function renderPaneHeader(leaf) {
         ? '✳ AI 채팅'
         : leaf.mode === 'notes'
           ? '메모'
+        : leaf.mode === 'todo'
+          ? `AI공유보드 — ${group ? group.host.name : ''}`
         : leaf.mode === 'explorer'
           ? `파일 — ${group ? group.host.name : ''}`
         : leaf.mode === 'launcher'
@@ -6541,7 +6576,7 @@ function renderPaneHeader(leaf) {
       focusLeaf(leaf);
       splitActive('col');
     }),
-    mk('swap', '전환', '이 판을 웹페이지 · 메모 · 파일로 전환', (ev) => openPaneModeMenu(leaf, ev), 'wide'),
+    mk('swap', '전환', '이 판을 웹페이지 · 메모 · AI공유보드 · 파일로 전환', (ev) => openPaneModeMenu(leaf, ev), 'wide'),
     mk('close', '', `이 판 닫기 (${isMacPlatform ? '⌘W' : 'Ctrl+W'})`, () => closeLeaf(leaf), 'danger')
   );
   header.appendChild(tools);

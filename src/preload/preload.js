@@ -141,6 +141,15 @@ contextBridge.exposeInMainWorld('armux', {
     dir: () => ipcRenderer.invoke('notes:dir')
   },
 
+  /**
+   * 할 일 판 (서버의 공유보드).
+   * 프로젝트·할 일·칠판 글은 접속한 그 서버에 저장된다.
+   */
+  todo: {
+    install: (sessionId) => ipcRenderer.invoke('todo:install', { sessionId }),
+    call: (sessionId, cmd, args, timeout) => ipcRenderer.invoke('todo:call', { sessionId, cmd, args, timeout })
+  },
+
   /** 마지막 탭 구성 저장/복원 */
   session: {
     load: () => ipcRenderer.invoke('session:load'),

@@ -21,6 +21,7 @@ const codexinfo = require('./codexinfo');
 const codexhooks = require('./codexhooks');
 const claudechat = require('./claudechat');
 const agentsession = require('./agentsession');
+const todoboard = require('./todoboard');
 
 /*
  * 마지막 방어막.
@@ -826,6 +827,16 @@ ipcMain.handle('agent:interrupt', (e, { sessionId, id }) => agentsession.interru
 ipcMain.handle('agent:answer', (e, { sessionId, id, ask }) => agentsession.answer(sessionId, id, ask));
 ipcMain.handle('agent:stop', (e, { sessionId, id }) => agentsession.stop(sessionId, id));
 ipcMain.handle('claudechat:read', (e, { sessionId, file, mode, pos, n }) => claudechat.read(sessionId, file, { mode, pos, n }));
+
+/* ------------------------------ 할 일 판 (공유보드) ------------------------------ */
+
+/*
+ * 프로젝트·할 일·칠판 글은 접속한 **그 서버**에 저장된다(todoboard.js 머리말 참고).
+ * 앱은 명령 이름과 인자만 넘기고, 실제 일은 서버의 ~/.armux/board.js 가 한다.
+ */
+ipcMain.handle('todo:install', (e, { sessionId }) => todoboard.install(sessionId));
+ipcMain.handle('todo:call', (e, { sessionId, cmd, args, timeout }) =>
+  todoboard.call(sessionId, cmd, args, timeout));
 
 /* ------------------------------ HTML 웹으로 보기 ------------------------------ */
 
