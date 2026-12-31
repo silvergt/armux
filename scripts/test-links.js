@@ -145,6 +145,45 @@ app.whenReady().then(async () => {
     ok('링크 뒤의 다른 줄은 안 붙인다', len === LONG, len === LONG ? `${len.length}자` : `끝부분 ${JSON.stringify(String(len).slice(-24))}`);
   }
 
+  /*
+   * 글자 뒤에 숨은 링크 (OSC 8).
+   *
+   * claude·gh 가 내는 "MR !95" 처럼 보이는 글자와 주소가 다른 링크다. 주소가 화면에
+   * 없으니 위의 URL 제공자로는 안 잡히고 xterm 이 제 몫으로 집어낸다. 다만 linkHandler
+   * 를 주지 않으면 xterm 기본 동작이 window.open() 이고, 일렉트론의 새 창 막이가
+   * about:blank 만 보고 막아 버려 **눌러도 아무 일이 없었다.**
+   */
+  {
+    const OSC = 'https://gitlab.com/example/-/merge_requests/95';
+    const line = `\\033]8;;${OSC}\\033\\\\MR !95\\033]8;;\\033\\\\`;
+    await js(`api.ssh.write(activeLeaf().sessionId, ${JSON.stringify(`clear; printf '${line}\n'
+`)}); true`);
+    await sleep(900);
+    const got = await js(`(() => {
+      const t = activeLeaf().term, b = t.buffer.active;
+      // 주소는 화면에 없고 'MR !95' 만 보여야 한다 (이스케이프가 글자로 새지 않았는지)
+      let row = -1;
+      for (let i = b.length - 1; i >= 0; i--) {
+        const s = b.getLine(i) && b.getLine(i).translateToString(true);
+        if (s && s.includes('MR !95') && !s.includes('printf')) { row = i; break }
+      }
+      if (row < 0) return { error: '줄을 못 찾음' };
+      const text = b.getLine(row).translateToString(true);
+      // 그 칸들이 숨은 주소를 달고 있는지
+      const cell = b.getLine(row).getCell(0);
+      const h = t.options.linkHandler;
+      let opened = '';
+      const real = window.openTermLink;
+      window.openTermLink = (u) => { opened = u; };
+      try { h && h.activate({ preventDefault() {} }, ${JSON.stringify(OSC)}, null); } finally { window.openTermLink = real; }
+      return { text: text.trim(), hasUrlId: !!(cell && cell.hasExtendedAttrs && cell.hasExtendedAttrs()), handler: !!h, opened };
+    })()`);
+    ok('숨은 링크 — 주소는 화면에 안 나온다', !got.error && got.text === 'MR !95', got.error || JSON.stringify(got.text));
+    ok('숨은 링크 — 칸에 주소가 달려 있다', got.hasUrlId === true);
+    ok('숨은 링크 — linkHandler 가 걸려 있다', got.handler === true);
+    ok('숨은 링크 — 누르면 기본 브라우저로 보낸다', got.opened === OSC, got.opened);
+  }
+
   console.log(`\n${bad === 0 ? '모두 통과' : bad + ' 건 실패'}`);
   setTimeout(() => app.exit(bad ? 1 : 0), 200);
 });

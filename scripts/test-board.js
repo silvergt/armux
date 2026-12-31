@@ -128,6 +128,29 @@ ok('안내문에 부딪히면 미루라고 적혀 있다',
     call('worker-prompt', { p: DP }).text.includes('inProgress'));
 call('remove', { p: DP });
 
+/* -------------------- AI 제안 · 걸린 시간 · 압축 횟수 -------------------- */
+
+const SG = call('create', { name: 'AI 제안' }).project.id;
+call('add', { p: SG, T: '사람이 건 일' });
+const sug = call('add', { p: SG, T: '작업자가 제안한 일', suggest: true });
+ok('제안으로 건 일은 AI 것으로 표시된다', sug.added[0].origin === 'agent' && sug.added[0].approved === false);
+ok('사람이 건 일은 바로 수락된 것', call('todos', { p: SG }).items[0].approved === true);
+const s1 = call('claim', { p: SG, a: 'x1' });
+ok('수락 안 한 제안은 가져갈 수 없다', s1.todo.id === 'T-1', s1.todo && s1.todo.id);
+ok('그 다음엔 가져갈 것이 없다', call('claim', { p: SG, a: 'x2' }).reason === 'none');
+ok('처음 집은 때가 남는다', Boolean(s1.todo.startedAt), s1.todo.startedAt);
+call('approve', { p: SG, t: 'T-2' });
+const s2 = call('claim', { p: SG, a: 'x2' });
+ok('수락하면 가져갈 수 있다', s2.ok === true && s2.todo.id === 'T-2', s2.todo && s2.todo.id);
+
+for (let i = 0; i < 4; i++) call('info-set', { p: SG, k: `메모 ${i}`, b: '내용' });
+ok('공유정보에 적은 횟수를 센다', call('state', { p: SG }).infoWrites === 4, call('state', { p: SG }).infoWrites);
+ok('몇 번마다 다시 짜는지 알려 준다', call('state', { p: SG }).infoEvery > 0, call('state', { p: SG }).infoEvery);
+call('info-set', { p: SG, k: '메모 0', b: '덮어쓰기' });
+ok('덮어써도 횟수는 올라간다', call('state', { p: SG }).infoWrites === 5);
+ok('안내문에 제안 거는 법이 적혀 있다', call('worker-prompt', { p: SG }).text.includes('--suggest'));
+call('remove', { p: SG });
+
 /* ------------------------------ 경로 잠금 ------------------------------ */
 
 /*
@@ -264,6 +287,34 @@ ok('안내문에 쓸 수 있는 도구가 적혀 있다', wp.includes('Bash(node
 ok('허락 못 받은 명령은 우회하지 말라고 적혀 있다', wp.includes('우회하지'));
 ok('공유정보를 채우는 것이 첫 작업자 몫이라고 적혀 있다', wp.includes('첫 작업자'));
 ok('글에는 내부 번호를 쓰지 말라고 적혀 있다', wp.includes('할 일 제목') && wp.includes('보이지 않으니'));
+
+/* ------------------------ 다시 짠 결과 읽어 내기 ------------------------ */
+
+/*
+ * AI 는 JSON 을 그대로 줄 때도 있고 ```json 울타리에 넣거나 앞뒤에 말을 붙일 때도 있다.
+ * 셋 다 읽어 내지 못하면 메모 정리가 통째로 버려진다.
+ */
+const PJ = board.pickJson;
+ok('맨 JSON 을 읽는다', PJ('{"items":[{"key":"a","text":"b"}]}').items.length === 1);
+ok(
+  '```json 울타리 안의 것을 읽는다',
+  PJ('정리했습니다.\n```json\n{"items":[],"note":"ok"}\n```\n끝').note === 'ok'
+);
+ok('앞뒤에 말이 붙어 있어도 읽는다', PJ('자, 결과입니다 {"note":"x"} 이상입니다.').note === 'x');
+ok('중괄호가 든 글귀가 있어도 짝을 맞춘다', PJ('{"note":"a{b}c","items":[]}').note === 'a{b}c');
+ok('따옴표 안의 중괄호에 속지 않는다', PJ('{"note":"}","items":[]}').note === '}');
+ok('JSON 이 아니면 null', PJ('그런 것 없습니다') === null);
+ok('빈 글이면 null', PJ('') === null);
+
+/* ---------------------- 메모 정리 — 돌기 전 상태 ---------------------- */
+
+const cs = call('info-compact-state', { p: P });
+ok('정리한 적이 없으면 none', cs.status === 'none');
+// 메모가 비어 있으면 AI 를 부르지 않는다 (불러 봐야 쓸 것이 없다)
+const EP = call('create', { name: '메모없음' }).project.id;
+const emptyC = call('info-compact', { p: EP });
+ok('메모가 비면 정리하지 않는다', emptyC.ok === false && emptyC.reason === 'empty');
+ok('state 에 정리 상태가 실려 온다', call('state', { p: EP }).infoCompact.status === 'none');
 
 /* -------------------------------- 묶음 -------------------------------- */
 

@@ -409,6 +409,13 @@ function addTodo(a) {
         answeredAt: 0, // 사람 답을 받고 아직 아무도 안 가져간 상태라면 그 시각
         note: '', // 막힌 까닭 따위 한 줄
         seenAt: 0, // 사람이 결과리포트를 열어 본 시각 (완료된 일의 빨간 느낌표)
+        startedAt: 0, // 처음 가져간 시각 — 걸린 시간을 재는 기준
+        /*
+         * 작업자가 리포트를 쓰다가 "이것도 해야 한다" 며 건 일은 바로 돌지 않는다.
+         * 사람이 수락해야 비로소 누군가 가져갈 수 있다.
+         */
+        origin: a.suggest ? 'agent' : 'me',
+        approved: a.suggest ? false : true,
         createdBy: String(a.by || a.a || 'me'),
         createdAt: now(),
         updatedAt: now()
@@ -496,6 +503,22 @@ function revertTask(a) {
       writeTodos(pid, t2);
     }
     return { ok: true, reverted: it.commit, head: headRef(cwd) };
+  });
+}
+
+/** AI 가 건 제안을 사람이 수락한다 (거절은 그냥 지우면 된다) */
+function approveTodo(a) {
+  const pid = a.p || a.project;
+  const id = String(a.t || a.id);
+  return withLock(pid, () => {
+    const t = readTodos(pid);
+    const it = findTodo(t, id);
+    if (!it) throw new Error('그런 할 일이 없습니다');
+    it.approved = true;
+    it.updatedAt = now();
+    writeTodos(pid, t);
+    touch(pid);
+    return { ok: true, todo: it };
   });
 }
 
@@ -631,6 +654,7 @@ function headRef(cwd) {
  * 답을 기다리는 일(waiting)·막힌 일(blocked)·끝난 일은 가져가지 않는다.
  */
 function claimable(t, it) {
+  if (it.approved === false) return false; // 사람이 아직 수락하지 않은 AI 제안
   if (it.status === 'todo') {
     // 그대로 가져갈 수 있다
   } else if (it.status === 'doing' && (it.leaseUntil || 0) < now()) {
@@ -695,6 +719,7 @@ function claim(a) {
     it.answeredAt = 0; // 누가 가져갔으니 '답 기다리는 중' 표는 지운다
     // 무엇이 바뀌었는지 재려면 시작점이 있어야 한다
     it.baseRef = isRepo(proj.cwd || HOME) ? headRef(proj.cwd || HOME) : '';
+    if (!it.startedAt) it.startedAt = now(); // 걸린 시간은 처음 집은 때부터 센다
     it.updatedAt = now();
     writeTodos(pid, t);
     touch(pid);
@@ -918,6 +943,8 @@ function infoSet(a) {
       v.seq = (v.seq || 0) + 1;
       v.items.push({ id: pad4(v.seq), key, text, by, at: now(), updatedAt: now() });
     }
+    // 몇 번이나 적었는지 센다 — 길이가 아니라 횟수로 세야 이미 길어진 뒤에도 줄일 수 있다
+    v.writes = (v.writes || 0) + 1;
     writeInfoFile(pid, v);
     touch(pid);
     return { ok: true, key, replaced: Boolean(found) };
@@ -944,6 +971,194 @@ function infoText(pid) {
     return '(아직 비어 있습니다 — 이 프로젝트가 무엇인지, 어느 경로에 무엇이 있는지 아직 아무도 적지 않았습니다.)';
   }
   return items.map((x) => `### ${x.key}\n${x.text}`).join('\n\n');
+}
+
+/* --------------------------- 공유정보 다시 짜기 --------------------------- */
+
+/*
+ * 공유정보는 작업자 프롬프트에 **통째로** 실려 간다. 그대로 두면 일이 늘수록
+ * 프롬프트가 무거워지고, 같은 말이 여러 메모에 흩어진다.
+ *
+ * 그래서 **적은 횟수**가 일정 수를 넘으면 한 번 다시 짠다. 길이로 재지 않는 까닭은,
+ * 길이로 재면 이미 길어진 뒤에야 손을 대게 되고 그때는 줄일 거리가 너무 많아지기
+ * 때문이다. 다시 짜는 일은 줄이는 것만이 아니라 **구조를 고치는 것**이다 —
+ * 쓸모없어진 메모는 지우고, 흩어진 같은 것(경로 따위)은 한 메모로 모은다.
+ */
+const COMPACT_EVERY = 25; // 이만큼 적을 때마다 한 번 다시 짠다
+const compactDir = (pid) => path.join(projectDir(pid), 'info-compact');
+
+function compactPrompt(items) {
+  const body = items.map((x) => `### ${x.key}\n${x.text}`).join('\n\n');
+  return `아래는 여러 AI 작업자가 한 프로젝트를 진행하며 쌓은 **공유 메모**다.
+이 메모는 새 작업자가 일을 시작할 때마다 프롬프트에 통째로 실려 간다. 그래서 길어질수록 값이 비싸진다.
+너의 일은 이것을 **다시 짜는 것**이다. 줄이기만 하는 것이 아니다.
+
+━━━━━━━━━━ 지금 메모 ━━━━━━━━━━
+${body}
+━━━━━━━━━━━━━━━━━━━━━━━━
+
+다시 짜는 규칙
+1. **쓸모가 다한 것은 지운다.** 이미 끝난 일의 진행 상황, 한 번 쓰고 말 임시 사실, 지금 코드와
+   어긋나는 옛 설명.
+2. **흩어진 같은 것은 한 메모로 모은다.** 예를 들어 여러 메모가 저마다 경로를 적고 있다면
+   "경로" 메모 하나로 합치고 나머지에서는 뺀다. 제목을 새로 만들어도 된다.
+3. **중복과 군말을 걷어낸다.** 완성된 문장을 쓰지 말고 명사와 기호로 끊는다. 날짜·작성자는
+   판이 알아서 붙이니 본문에 쓰지 않는다.
+4. **잃으면 안 되는 것은 절대 줄이지 않는다** — 절대경로, 명령과 설정 키의 글자 그대로,
+   수와 단위, 하면 안 되는 것(금지), 사람이 정해 준 결정. 확인한 것과 짐작한 것의 구분.
+5. 메모 수는 **8개 이내**, 한 메모는 **12줄 이내**를 노린다. 그보다 줄여서 사실이 사라지면 안 된다.
+
+답은 마지막에 \`\`\`json 블록 하나로만 낸다. 그 앞에 설명을 쓰지 않는다.
+
+\`\`\`json
+{
+  "items": [
+    { "key": "짧은 제목", "text": "본문(마크다운 가능)" }
+  ],
+  "note": "무엇을 합치고 무엇을 뺐는지 한 줄"
+}
+\`\`\``;
+}
+
+/** 다시 짜기를 띄운다 (오래 걸리므로 두고 나중에 받아 간다) */
+function compactInfo(a) {
+  const pid = a.p || a.project;
+  const proj = readProject(pid);
+  const v = readInfo(pid);
+  if (!v.items.length) return { ok: false, reason: 'empty', message: '공유정보가 비어 있습니다' };
+  const dir = compactDir(pid);
+  const st = readJson(path.join(dir, 'state.json'), null);
+  if (st && st.status === 'running' && st.pid && pidAlive(st.pid)) return { ok: true, already: true, state: st };
+
+  const claude = findClaude();
+  if (!claude) throw new Error('이 서버에서 claude 를 찾지 못했습니다');
+  fs.mkdirSync(dir, { recursive: true });
+  const promptFile = path.join(dir, 'prompt.txt');
+  const outFile = path.join(dir, 'out.json');
+  const errFile = path.join(dir, 'err.log');
+  const codeFile = path.join(dir, 'code');
+  for (const f of [outFile, errFile, codeFile]) {
+    try {
+      fs.unlinkSync(f);
+    } catch (e) {
+      /* 없으면 그만 */
+    }
+  }
+  fs.writeFileSync(promptFile, compactPrompt(v.items), 'utf8');
+  const q = (x) => `'${String(x).replace(/'/g, "'\\''")}'`;
+  /*
+   * 글만 다시 쓰는 일이라 도구를 하나도 주지 않는다.
+   * --allowedTools 는 값이 꼭 있어야 하므로 빈 칸을 준다 (= 아무것도 열지 않음).
+   */
+  const argv = [q(claude), '-p', '--output-format', 'json', '--permission-mode', 'default', '--allowedTools', "''"].join(' ');
+  const cmd = `${argv} < ${q(promptFile)} > ${q(outFile)} 2> ${q(errFile)}; printf %s $? > ${q(codeFile)}`;
+  const child = cp.spawn('sh', ['-c', cmd], { cwd: proj.cwd || HOME, env: process.env, stdio: 'ignore', detached: true });
+  child.unref();
+  const rec = { status: 'running', pid: child.pid, startedAt: now(), before: v.items.length, writes: v.writes || 0 };
+  writeJson(path.join(dir, 'state.json'), rec);
+  appendEvent(pid, { event: 'info-compact-start', items: v.items.length });
+  return { ok: true, state: rec };
+}
+
+/**
+ * AI 가 내놓은 글에서 JSON 덩어리 하나를 집어낸다.
+ * ```json … ``` 으로 감싸 오기도 하고 앞뒤에 말을 붙이기도 해서, 중괄호 짝을 세어 찾는다.
+ */
+function pickJson(text) {
+  const t = String(text || '');
+  const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(t);
+  const tries = [];
+  if (fence) tries.push(fence[1]);
+  const start = t.indexOf('{');
+  if (start >= 0) {
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < t.length; i++) {
+      const ch = t[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          tries.push(t.slice(start, i + 1));
+          break;
+        }
+      }
+    }
+  }
+  tries.push(t);
+  for (const x of tries) {
+    try {
+      const o = JSON.parse(String(x).trim());
+      if (o && typeof o === 'object') return o;
+    } catch (e) {
+      /* 다음 것을 본다 */
+    }
+  }
+  return null;
+}
+
+/** 끝났으면 결과를 공유정보에 앉힌다 */
+function compactInfoState(a) {
+  const pid = a.p || a.project;
+  const dir = compactDir(pid);
+  const st = readJson(path.join(dir, 'state.json'), null);
+  if (!st) return { ok: true, status: 'none' };
+  if (st.status === 'done') return { ok: true, status: 'done', note: st.note, before: st.before, after: st.after };
+  let code = null;
+  try {
+    code = String(fs.readFileSync(path.join(dir, 'code'), 'utf8')).trim();
+  } catch (e) {
+    code = null;
+  }
+  if (code === null) {
+    if (st.pid && pidAlive(st.pid)) return { ok: true, status: 'running', startedAt: st.startedAt };
+    st.status = 'failed';
+    st.message = '다시 짜기가 끝나기 전에 멈췄습니다';
+    writeJson(path.join(dir, 'state.json'), st);
+    return { ok: true, status: 'failed', message: st.message };
+  }
+  const raw = readJson(path.join(dir, 'out.json'), null);
+  const parsed = raw && !raw.is_error ? pickJson(String(raw.result || '')) : null;
+  if (!parsed || !Array.isArray(parsed.items) || !parsed.items.length) {
+    st.status = 'failed';
+    st.message = '다시 짠 결과를 읽지 못했습니다';
+    writeJson(path.join(dir, 'state.json'), st);
+    return { ok: true, status: 'failed', message: st.message };
+  }
+  return withLock(pid, () => {
+    const v = readInfo(pid);
+    const items = [];
+    let seq = 0;
+    for (const x of parsed.items) {
+      const key = String((x && x.key) || '').trim();
+      const text = String((x && x.text) || '').trim();
+      if (!key || !text) continue;
+      seq += 1;
+      items.push({ id: pad4(seq), key, text, by: '다시 짬', at: now(), updatedAt: now() });
+      if (items.length >= 16) break;
+    }
+    if (!items.length) return { ok: true, status: 'failed', message: '다시 짠 결과가 비었습니다' };
+    const before = v.items.length;
+    v.seq = seq;
+    v.items = items;
+    v.writes = 0; // 횟수를 다시 센다
+    writeInfoFile(pid, v);
+    st.status = 'done';
+    st.after = items.length;
+    st.note = String(parsed.note || '');
+    writeJson(path.join(dir, 'state.json'), st);
+    appendEvent(pid, { event: 'info-compact-done', before, after: items.length });
+    touch(pid);
+    return { ok: true, status: 'done', before, after: items.length, note: st.note };
+  });
 }
 
 /* -------------------------------- 질문 -------------------------------- */
@@ -1501,8 +1716,10 @@ ${infoText(pid)}
       내 힘으로 못 하는 일은 이렇게 둔다. 붙들고 있지 않는다.
   ${B} heartbeat -p ${pid} -t <할일> -a ${agent}
       오래 걸리는 일은 가끔 보낸다. 15분 소식이 없으면 그 일은 판으로 돌아간다.
-  ${B} add -p ${pid} -T "새 할 일" -d "왜 필요한지"
-      하다가 쪼개야 할 일이 나오면 판에 걸어 둔다 (내가 다 하지 않아도 된다).
+  ${B} add -p ${pid} -T "새 할 일" -d "왜 필요한지" --suggest
+      일을 하다 **이것도 해야겠다** 싶은 것이 보이면 판에 걸어 둔다. \`--suggest\` 를 붙이면
+      'AI 제안' 으로 올라가고, 사람이 수락해야 비로소 누군가 가져간다. 리포트를 쓰면서
+      "다음 사람에게" 에 적을 거리가 있으면 그것을 제안으로도 걸어라.
 
 ━━━━━━━━━━ 일하는 차례 ━━━━━━━━━━
 1. \`digest\` 로 지금 판과 공유정보를 본다.
@@ -1732,6 +1949,17 @@ function runner(a) {
         break;
       }
     }
+    /*
+     * 공유정보가 일정 횟수 이상 쌓이면 한 번 다시 짠다 (작업자와 따로 돈다).
+     * 돌고 있으면 compactInfoState 가 끝난 것을 받아 앉힌다.
+     */
+    try {
+      const v = readInfo(pid);
+      const cs = compactInfoState({ p: pid });
+      if (cs.status !== 'running' && (v.writes || 0) >= COMPACT_EVERY) compactInfo({ p: pid });
+    } catch (e) {
+      appendEvent(pid, { event: 'info-compact-error', message: String((e && e.message) || e) });
+    }
     st.lastTick = now();
     st.live = live.length + spawn;
     st.ready = ready.length;
@@ -1822,6 +2050,16 @@ function state(a) {
   const pid = a.p || a.project;
   const sel = String(a.t || a.todo || ''); // 사람이 고른 일 — 그 일의 진행상황만 함께 보낸다
   const proj = readProject(pid);
+  /*
+   * 메모 다시 짜기가 끝났으면 여기서 앉힌다. 작업자 관리자가 꺼져 있어도
+   * (사람이 "지금 정리" 를 눌렀을 때) 결과가 들어가게 하려는 것이다.
+   */
+  let compact = { status: 'none' };
+  try {
+    compact = compactInfoState({ p: pid });
+  } catch (e) {
+    compact = { status: 'failed', message: String((e && e.message) || e) };
+  }
   const t = readTodos(pid);
   const idx = readIndex(pid);
   const q = readQuestions(pid);
@@ -1838,6 +2076,9 @@ function state(a) {
     agents: agents({ p: pid }).items,
     runner: runnerState(pid),
     allow: allowList(proj),
+    infoWrites: v.writes || 0,
+    infoEvery: COMPACT_EVERY,
+    infoCompact: compact,
     sel,
     progress: sel ? progress({ p: pid, t: sel, last: 300 }).items : [],
     dir: projectDir(pid),
@@ -1886,6 +2127,9 @@ const COMMANDS = {
   questions,
   info,
   'info-set': infoSet,
+  'info-compact': compactInfo,
+  'info-compact-state': compactInfoState,
+  approve: approveTodo,
   progress,
   tap
 };
@@ -1921,13 +2165,15 @@ const HELP = `armux AI 공유보드
   block     -p P -t 할일 -w "까닭"
   lock      -p P -t 할일 -a 이름 --paths "a/b.py,c/"   고치기 전에 경로 잠그기
   heartbeat -p P -t 할일 -a 이름
-  add       -p P -T "제목" [-d 상세]
+  add       -p P -T "제목" [-d 상세] [--suggest]   --suggest 는 사람이 받아야 돈다
 
 사람·앱이 쓰는 명령
   projects                               프로젝트 목록
   state     -p P                         판 전체 (앱이 쓴다)
   answer    -p P -i 질문번호 (-c 고른번호 | -b "직접 적은 답")"
   archive   -p P -t 할일                 완료된 일로 보내기
+  approve   -p P -t 할일                 AI 가 건 제안 받기
+  info-compact -p P                      메모를 AI 에게 한 번 추리게 하기
   start/stop -p P                        작업자 관리자 켜기/끄기
 
 --json 을 붙이면 결과를 JSON 으로 그대로 찍는다.
@@ -2085,4 +2331,4 @@ function cli(argv) {
 }
 
 if (require.main === module) cli(process.argv.slice(2));
-else module.exports = { call, dataRoot, projectDir, BOARD_PATH, workerPrompt, stamp };
+else module.exports = { call, dataRoot, projectDir, BOARD_PATH, workerPrompt, stamp, pickJson };

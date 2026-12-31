@@ -65,6 +65,13 @@ window.TodoBoard = (function () {
     );
   }
 
+  /** 걸린 시간 — HH:MM (하루를 넘으면 시간을 그대로 늘려 적는다) */
+  function dur(ms) {
+    if (!ms || ms < 0) return '';
+    const m = Math.floor(ms / 60000);
+    return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  }
+
   const STATUS_LABEL = {
     todo: '할 일',
     doing: '진행중',
@@ -113,6 +120,8 @@ window.TodoBoard = (function () {
       onlyAsking: false, // 진행중인 일 칸의 "사용자 결정 필요" 거르개
       selTodo: '', // 진행중인 일 칸에서 고른 일 — 오른쪽은 이 일의 것만 보여 준다
       selDone: '', // 완료된 일 칸에서 고른 일 — 오른쪽에 그 일의 리포트만 띄운다
+      onlySay: false, // 현재 진행상황에서 "출력만 모아보기"
+      stickBottom: true, // 진행상황을 맨 아래에 붙여 둘지 (사람이 올리면 꺼진다)
       side: 'progress', // 오른쪽 작은 탭: progress | ask
       query: '', // 위쪽 검색칸에 적은 말 (보고 있는 표를 거른다)
       sort: Object.create(null), // 표마다 어느 칸으로 줄을 세웠는지
@@ -224,6 +233,7 @@ window.TodoBoard = (function () {
         tb.openPost,
         tb.openQ,
         tb.onlyAsking ? 1 : 0,
+        tb.onlySay ? 1 : 0,
         tb.query,
         tb.selTodo,
         tb.selDone,
@@ -303,6 +313,24 @@ window.TodoBoard = (function () {
           if (keep[sel + i] !== undefined) n.scrollTop = keep[sel + i];
         });
       }
+      stickProgress();
+    }
+
+    /*
+     * 진행상황은 늘 맨 아래가 보이게 한다 — 새 줄이 들어와도 최근 것이 눈앞에 있어야 한다.
+     * 다만 사람이 위로 올려 옛것을 읽고 있으면 따라 내리지 않는다. 다시 바닥까지 내리면
+     * 그때부터 또 따라 내린다.
+     */
+    function stickProgress() {
+      const sc = body.querySelector('.tb-col.side .tb-list-scroll');
+      if (!sc || !sc.querySelector('.tb-prog')) return;
+      if (tb.stickBottom) sc.scrollTop = sc.scrollHeight;
+      if (sc.dataset.stickWired) return;
+      sc.dataset.stickWired = '1';
+      sc.addEventListener('scroll', () => {
+        const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 24;
+        tb.stickBottom = atBottom;
+      });
     }
 
     /* ------------------------------ 찾기 · 줄 세우기 ------------------------------ */
@@ -340,38 +368,104 @@ window.TodoBoard = (function () {
         .includes(q);
     }
 
+    /*
+     * 표 칸 너비는 사람이 끌어서 바꾼다. 바꾼 값은 이 PC 에 남겨 두고 다음에도 쓴다.
+     * (브라우저 저장소가 막힌 환경에서도 그냥 기본값으로 돌아갈 뿐 깨지지 않게 감싼다)
+     */
+    const COLW_KEY = 'armux.board.colw';
+    let colw = {};
+    try {
+      colw = JSON.parse(localStorage.getItem(COLW_KEY) || '{}') || {};
+    } catch (e) {
+      colw = {};
+    }
+    const saveColw = () => {
+      try {
+        localStorage.setItem(COLW_KEY, JSON.stringify(colw));
+      } catch (e) {
+        /* 못 남겨도 이번 판에서는 그대로 쓴다 */
+      }
+    };
+
+    /** 이 표의 칸 너비를 grid-template-columns 로 (마지막 앞의 늘어나는 칸은 1fr) */
+    function colTemplate(key, cols) {
+      const mine = colw[key] || {};
+      return cols
+        .map((c, i) => {
+          if (c.grow) return 'minmax(0, 1fr)';
+          const w = Number(mine[i]);
+          return `${w > 0 ? w : c.w || 100}px`;
+        })
+        .join(' ');
+    }
+
     /**
      * 표 머리줄. 칸 이름을 누르면 그 칸으로 줄을 세운다(다시 누르면 거꾸로).
-     *   cols: [{ col, label, sortable }]  — col 이 없으면 단추 칸(이름 없음)
+     * 칸과 칸 사이를 끌면 너비가 바뀐다.
+     *   cols: [{ col, label, w, grow }] — col 이 없으면 단추 칸(이름 없음)
      */
     function thead(key, cols) {
       const st = sortOf(key);
       const head = el('div', 'tb-thead');
-      for (const c of cols) {
-        if (!c.col) {
-          head.appendChild(el('span', 'tb-th'));
-          continue;
+      cols.forEach((c, i) => {
+        const cell = el('div', 'tb-thcell');
+        if (c.col) {
+          const b = el('button', `tb-th${st.col === c.col ? ' on' : ''}`);
+          b.appendChild(el('span', '', c.label));
+          b.appendChild(el('span', 'tb-th-ar', st.col === c.col ? (st.asc ? '▲' : '▼') : ''));
+          b.addEventListener('click', () => {
+            if (st.col === c.col) st.asc = !st.asc;
+            else {
+              st.col = c.col;
+              st.asc = c.col !== 'time'; // 시각만 기본이 내림차순
+            }
+            paintBody();
+          });
+          cell.appendChild(b);
+        } else if (c.label) {
+          cell.appendChild(el('span', 'tb-th', c.label));
         }
-        const b = el('button', `tb-th${st.col === c.col ? ' on' : ''}`);
-        b.appendChild(el('span', '', c.label));
-        b.appendChild(el('span', 'tb-th-ar', st.col === c.col ? (st.asc ? '▲' : '▼') : ''));
-        b.addEventListener('click', () => {
-          if (st.col === c.col) st.asc = !st.asc;
-          else {
-            st.col = c.col;
-            st.asc = c.col !== 'time'; // 시각만 기본이 내림차순
-          }
-          paintBody();
-        });
-        head.appendChild(b);
-      }
+        // 늘어나는 칸은 남는 자리를 먹으므로 그 칸의 오른쪽 경계는 끌지 않는다
+        if (!c.grow && i < cols.length - 1) cell.appendChild(grip(key, cols, i));
+        head.appendChild(cell);
+      });
       return head;
     }
 
-    /** 머리줄 + 줄들을 담는 표 한 장 */
-    function tableBox(cls, headNode, rows, emptyText) {
-      const box = el('div', `tb-table ${cls}`);
-      box.appendChild(headNode);
+    /** 칸 경계를 끄는 손잡이 */
+    function grip(key, cols, i) {
+      const g = el('div', 'tb-grip');
+      g.title = '끌어서 칸 너비 바꾸기';
+      g.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const table = g.closest('.tb-table');
+        const start = e.clientX;
+        const mine = colw[key] || (colw[key] = {});
+        const base = Number(mine[i]) > 0 ? Number(mine[i]) : cols[i].w || 100;
+        const move = (ev) => {
+          mine[i] = Math.max(44, Math.min(520, base + (ev.clientX - start)));
+          if (table) table.style.gridTemplateColumns = colTemplate(key, cols);
+        };
+        const up = () => {
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+          saveColw();
+        };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+      });
+      return g;
+    }
+
+    /**
+     * 머리줄 + 줄들을 담는 표 한 장.
+     * 칸 너비를 표 바깥쪽 한 곳에서 정해 머리줄과 줄이 어긋나지 않게 한다.
+     */
+    function tableBox(key, cols, rows, emptyText) {
+      const box = el('div', 'tb-table');
+      box.style.gridTemplateColumns = colTemplate(key, cols);
+      box.appendChild(thead(key, cols));
       if (!rows.length) box.appendChild(el('div', 'tb-empty-desc', emptyText));
       for (const r of rows) box.appendChild(r);
       return box;
@@ -541,9 +635,22 @@ window.TodoBoard = (function () {
         })
       );
       bar.appendChild(el('span', 'tb-title', p.name || tb.pid));
+
+      /* 작업자 수 — 누르면 누가 무엇을 하고 있는지 펼친다 */
+      const who = el('button', 'tb-agents');
+      if (live.length) {
+        who.append(el('span', 'tb-dot run'), el('span', '', `작업자 ${live.length}명이 일하는 중`));
+        who.appendChild(el('span', 'tb-agents-ar', '▾'));
+        who.addEventListener('click', () => openAgents(d));
+      } else if (running) {
+        who.append(el('span', 'tb-dot wait'), el('span', '', '할 일을 기다리는 중'));
+      }
+      bar.appendChild(who);
+
+      bar.appendChild(searchBox); // 표를 걸러 보는 칸 (늘 같은 물건이라 포커스가 안 날아간다)
       bar.appendChild(
         running
-          ? button('■ 작업 멈추기', 'ex-btn', async () => {
+          ? button('■ 작업 멈추기', 'ex-btn stop', async () => {
               const res = await run('stop');
               if (res && res.ok) {
                 say('멈췄습니다.');
@@ -552,7 +659,7 @@ window.TodoBoard = (function () {
             })
           : button(
               '▶ 작업 시작',
-              'ex-btn on',
+              'ex-btn go',
               async () => {
                 const res = await run('start');
                 if (res && res.ok) {
@@ -563,16 +670,8 @@ window.TodoBoard = (function () {
               '할 일이 생기면 작업자를 띄웁니다'
             )
       );
-      const who = el('span', 'tb-agents');
-      if (live.length) {
-        who.append(el('span', 'tb-dot run'), el('span', '', `작업자 ${live.length}명이 일하는 중`));
-      } else if (running) {
-        who.append(el('span', 'tb-dot wait'), el('span', '', '할 일을 기다리는 중'));
-      }
-      bar.appendChild(who);
-      bar.appendChild(searchBox); // 표를 걸러 보는 칸 (늘 같은 물건이라 포커스가 안 날아간다)
-      bar.appendChild(button('⚙', 'ex-btn', () => openSettings(), '설정'));
-      bar.appendChild(button('⟳', 'ex-btn', () => refresh(true), '새로고침'));
+      bar.appendChild(button('⚙', 'ex-btn icon', () => openSettings(), '설정'));
+      bar.appendChild(button('⟳', 'ex-btn icon', () => refresh(true), '새로고침'));
 
       /* ------------------------------- 칸 고르기 ------------------------------- */
       const all = d.todos || [];
@@ -678,7 +777,37 @@ window.TodoBoard = (function () {
      */
     function todoRow(t, opt) {
       const o2 = opt || {};
-      const row = el('div', `tb-todo s-${t.status}${o2.cls ? ' ' + o2.cls : ''}`);
+      const suggested = t.origin === 'agent' && t.approved === false;
+      const row = el('div', `tb-todo s-${t.status}${o2.cls ? ' ' + o2.cls : ''}${suggested ? ' suggested' : ''}`);
+
+      /*
+       * AI 가 스스로 건 제안은 한눈에 갈려야 하고, 사람이 수락해야 비로소 돈다.
+       * 그래서 맨 왼쪽에 빨간 AI 딱지와 받기/물리기 두 단추를 둔다.
+       */
+      if (o2.aiCell) {
+        const ai = el('div', 'tb-cell-ai');
+        if (suggested) {
+          ai.appendChild(el('span', 'tb-ai-mark', 'AI'));
+          ai.appendChild(
+            button('✓', 'tb-mini ok', async () => {
+              const res = await run('approve', { t: t.id });
+              if (res && res.ok) {
+                say('수락했습니다. 이제 작업자가 가져갑니다.');
+                refresh(true);
+              }
+            }, '수락 — 작업자가 가져갈 수 있게 한다')
+          );
+          ai.appendChild(
+            button('✕', 'tb-mini bad', async () => {
+              const okq = await api.util.confirm(`"${t.title}" 제안을 물릴까요?`, '목록에서 사라집니다.', '물리기');
+              if (!okq) return;
+              const res = await run('del', { t: t.id });
+              if (res && res.ok) refresh(true);
+            }, '물리기 — 목록에서 지운다')
+          );
+        }
+        row.appendChild(ai);
+      }
 
       const st = el('div', 'tb-cell-st');
       if (o2.mark) st.appendChild(el('span', 'tb-qicon row', '?'));
@@ -702,6 +831,8 @@ window.TodoBoard = (function () {
       if (t.note && (o2.showNote || t.status === 'blocked')) mid.appendChild(el('div', 'tb-todo-note', t.note));
       row.appendChild(mid);
 
+      // 걸린 시간 (진행중이면 지금까지, 끝났으면 처음 집은 때부터 끝난 때까지)
+      if (o2.spent !== undefined) row.appendChild(el('div', 'tb-cell-when', o2.spent || ''));
       row.appendChild(el('div', 'tb-cell-when', stamp(o2.time || t.updatedAt || t.createdAt)));
 
       const right = el('div', 'tb-todo-right');
@@ -724,15 +855,33 @@ window.TodoBoard = (function () {
       if (res && res.ok) refresh(true);
     }
 
-    const TODO_COLS = [
-      { col: 'status', label: '상태' },
-      { col: 'title', label: '작업명' },
-      { col: 'time', label: '작업시각' },
-      {}
+    /* 표마다 쓰는 칸 묶음. w 는 처음 너비(사람이 끌어 바꾸면 그 값을 기억한다) */
+    const COLS_TODO = [
+      { label: 'AI 제안', w: 96 },
+      { col: 'status', label: '상태', w: 86 },
+      { col: 'title', label: '작업명', grow: true },
+      { col: 'time', label: '작업시각', w: 124 },
+      { w: 210 }
     ];
+    const COLS_DOING = [
+      { col: 'status', label: '상태', w: 86 },
+      { col: 'title', label: '작업명', grow: true },
+      { col: 'spent', label: '경과시간', w: 76 },
+      { col: 'time', label: '작업시각', w: 124 },
+      { w: 150 }
+    ];
+    const COLS_DONE = [
+      { col: 'status', label: '상태', w: 86 },
+      { col: 'title', label: '작업명', grow: true },
+      { col: 'spent', label: '작업시간', w: 74 },
+      { col: 'time', label: '완료시각', w: 124 },
+      { w: 200 }
+    ];
+    const COLS_INFO = [{ col: 'key', label: '제목', grow: true }, { col: 'time', label: '고친 때', w: 124 }, { w: 34 }];
     const TODO_GET = {
       status: (x) => STATUS_LABEL[x.status] || x.status,
       title: (x) => x.title,
+      spent: (x) => (x.startedAt ? (x.doneAt || Date.now()) - x.startedAt : 0),
       time: (x) => x.updatedAt || x.createdAt || 0
     };
 
@@ -749,11 +898,18 @@ window.TodoBoard = (function () {
       );
 
 
+      /*
+       * 'AI 제안' 칸은 제안이 하나라도 있을 때만 낸다 — 늘 비어 있는 칸이 자리를
+       * 차지하지 않도록. 칸 수가 달라지므로 너비도 따로 기억한다.
+       */
+      const hasSuggest = open.some((x) => x.approved === false);
+      const cols = hasSuggest ? COLS_TODO : COLS_TODO.slice(1);
+
       const wrap = el('div');
       wrap.appendChild(
         tableBox(
-          'cols-todo',
-          thead('todo', TODO_COLS),
+          hasSuggest ? 'todo-ai' : 'todo',
+          cols,
           open.map((t) => {
             /*
              * 보류된 일이 "권한 필요: <명령>" 이면 그 자리에서 열어 줄 수 있게 한다.
@@ -762,6 +918,7 @@ window.TodoBoard = (function () {
             const needs = /권한\s*필요\s*[:：]\s*(.+)$/.exec(String(t.note || ''));
             const wait = lockedBy(t, d.todos);
             return todoRow(t, {
+              aiCell: hasSuggest,
               waitPath: wait,
               statusLabel: wait ? '경로 대기' : undefined,
               badgeCls: wait ? 's-waitpath' : '',
@@ -782,23 +939,16 @@ window.TodoBoard = (function () {
         wrap,
         composer(
           'todo',
-          '할 일 추가 — 첫 줄 제목, 아래 상세 (Ctrl+Enter)',
+          '할 일 추가',
           async (text) => {
-            /*
-             * 여러 줄을 적어도 **한 건**으로 넣는다. 줄을 바꿨다고 일이 나뉘면
-             * 요청을 길게 적을 수가 없다. 첫 줄은 제목, 나머지는 상세로 둔다.
-             */
-            const lines = text.split('\n');
-            const title = lines[0].trim();
-            if (!title) return;
-            const detail = lines.slice(1).join('\n').trim();
-            const res = await run('add', { T: title, d: detail });
+            // 적은 그대로 한 건으로 넣는다 — 제목·상세를 나눠 적게 하지 않는다
+            const res = await run('add', { T: text.trim() });
             if (res && res.ok) {
               say('추가했습니다.');
               refresh(true);
             }
           },
-          '추가'
+          '추가 (Ctrl+Enter)'
         )
       );
     }
@@ -884,6 +1034,7 @@ window.TodoBoard = (function () {
           badgeCls: sent ? 's-sent' : stalled ? 's-stalled' : '',
           showNote: asking,
           onClick: () => pick(t.id, asking ? 'ask' : tb.side),
+          spent: t.startedAt ? dur(Date.now() - t.startedAt) : '',
           time: sent ? t.answeredAt : t.updatedAt,
           buttons: asking
             ? [button('답변', 'ex-btn on', () => pick(t.id, 'ask'))]
@@ -893,8 +1044,8 @@ window.TodoBoard = (function () {
         });
       });
       const left = tableBox(
-        'cols-todo',
-        thead('doing', TODO_COLS),
+        'doing',
+        COLS_DOING,
         rows,
         tb.onlyAsking ? '답변할 항목 없음' : tb.query ? '검색 결과 없음' : '진행중인 일 없음'
       );
@@ -905,8 +1056,10 @@ window.TodoBoard = (function () {
       const myOpen = myQs.filter((q) => q.status === 'open').length;
 
       const sideHead = el('div', 'tb-colhead-in tabs');
-      const mkSide = (key, label, n, hot) => {
+      const mkSide = (key, label, n, hot, spin) => {
         const b = el('button', `tb-stab${tb.side === key ? ' on' : ''}`);
+        // 돌고 있으면 숫자 대신 도는 표시 — 몇 줄인지보다 "지금 움직인다" 가 알고 싶은 것이다
+        if (spin) b.appendChild(el('span', 'tb-spin'));
         if (hot) b.appendChild(el('span', 'tb-qicon', '?'));
         b.appendChild(el('span', '', label));
         if (n) b.appendChild(el('span', `tb-tab-n${hot ? ' hot' : ''}`, String(n)));
@@ -916,9 +1069,10 @@ window.TodoBoard = (function () {
         });
         return b;
       };
+      const selRunning = Boolean(sel && sel.status === 'doing' && live.has(sel.owner));
       sideHead.append(
-        mkSide('progress', '현재 진행상황', (d.progress || []).length, false),
-        mkSide('ask', 'Agent 질문', myQs.length, myOpen > 0)
+        mkSide('progress', '현재 진행상황', 0, false, selRunning),
+        mkSide('ask', 'Agent 질문', myQs.length, myOpen > 0, false)
       );
 
       const right = el('div');
@@ -941,13 +1095,29 @@ window.TodoBoard = (function () {
 
     const PROG_LABEL = { text: '말', thinking: '생각', tool: '도구', result: '마무리', lock: '잠금' };
 
-    function progressList(items) {
+    function progressList(all) {
+      const wrap = el('div', 'tb-progwrap');
+
+      /* 맨 위에 고정 — 작업자가 사람에게 한 말만 추려 본다 */
+      const bar = el('div', 'tb-progbar');
+      const only = button(
+        '출력만 모아보기',
+        `ex-btn${tb.onlySay ? ' on' : ''}`,
+        () => {
+          tb.onlySay = !tb.onlySay;
+          paintBody();
+        },
+        '작업자가 사람에게 한 말(말·마무리)만 봅니다'
+      );
+      bar.appendChild(only);
+      wrap.appendChild(bar);
+
+      const items = tb.onlySay ? all.filter((m) => m.kind === 'text' || m.kind === 'result') : all;
       const box = el('div', 'tb-prog');
+      wrap.appendChild(box);
       if (!items.length) {
-        box.appendChild(
-          el('div', 'tb-empty-desc', '기록 없음')
-        );
-        return box;
+        box.appendChild(el('div', 'tb-empty-desc', tb.onlySay ? '남긴 말이 없습니다' : '기록 없음'));
+        return wrap;
       }
       for (const m of items) {
         const line = el('div', `tb-prog-item k-${m.kind}`);
@@ -963,7 +1133,7 @@ window.TodoBoard = (function () {
         line.appendChild(txt);
         box.appendChild(line);
       }
-      return box;
+      return wrap;
     }
 
     /* --------------------- 칸: 완료된 일 (오른쪽에 결과리포트) --------------------- */
@@ -995,27 +1165,33 @@ window.TodoBoard = (function () {
         }
       };
 
-      const rows = items.map((t) =>
-        todoRow(t, {
+      /* 완료시각으로 줄을 세웠을 때 날짜가 바뀌는 자리에 굵은 선을 넣는다 */
+      const byTime = sortOf('archived').col === 'time';
+      let lastDay = '';
+      const rows = [];
+      for (const t of items) {
+        const day = stamp(t.doneAt || t.updatedAt).slice(0, 10);
+        if (byTime && lastDay && day !== lastDay) rows.push(el('div', 'tb-daysep'));
+        lastDay = day;
+        rows.push(oneDone(t));
+      }
+      function oneDone(t) {
+        return todoRow(t, {
           cls: `${tb.selDone === t.id ? 'sel' : ''}${unseen(t) ? ' fresh' : ''}`,
           bang: unseen(t),
           statusLabel: unseen(t) ? '확인 전' : '확인함',
           badgeCls: unseen(t) ? 's-fresh' : 's-done',
+          spent: t.startedAt && t.doneAt ? dur(t.doneAt - t.startedAt) : '',
           time: t.doneAt || t.updatedAt,
           onClick: () => pick(t),
           buttons: [
             button('다시 걸기', 'ex-btn', () => openEditTodo(t, true), '요청문을 고쳐서 할 일로 되돌립니다')
           ]
-        })
-      );
+        });
+      }
       const left = tableBox(
-        'cols-todo',
-        thead('archived', [
-          { col: 'status', label: '상태' },
-          { col: 'title', label: '작업명' },
-          { col: 'time', label: '완료시각' },
-          {}
-        ]),
+        'archived',
+        COLS_DONE,
         rows,
         tb.query ? '검색 결과 없음' : '완료된 일 없음'
       );
@@ -1275,19 +1451,49 @@ window.TodoBoard = (function () {
         card.appendChild(bodyEl);
         return card;
       });
-      list.appendChild(
-        tableBox(
-          'cols-info',
-          thead('info', [{ col: 'key', label: '제목' }, { col: 'time', label: '고친 때' }, {}]),
-          rows,
-          tb.query ? '검색 결과 없음' : '내용 없음'
+      /*
+       * 메모는 작업자들이 계속 덧쓰기 때문에 내버려 두면 겹치고 길어진다.
+       * 쓴 횟수가 차면 AI 가 한 번 추려 다시 쓴다 — 지금 얼마나 찼는지 보이게 하고,
+       * 기다리지 않고 바로 시키고 싶을 때를 위해 단추도 둔다.
+       */
+      const head = el('div', 'tb-colhead-in');
+      const wrote = Number(d.infoWrites || 0);
+      const every = Number(d.infoEvery || 0);
+      const cmp = d.infoCompact || {};
+      head.appendChild(
+        el(
+          'span',
+          'tb-colhead-t',
+          cmp.status === 'running'
+            ? '정리하는 중'
+            : every
+              ? `정리까지 ${Math.max(0, every - wrote)}번`
+              : '메모'
         )
+      );
+      if (cmp.status === 'done' && cmp.before) {
+        head.appendChild(el('span', 'tb-colhead-s', `${cmp.before} → ${cmp.after}`));
+      } else if (cmp.status === 'failed' && cmp.message) {
+        head.appendChild(el('span', 'tb-colhead-s bad', cmp.message));
+      }
+      head.appendChild(
+        button('지금 정리', 'ex-btn push', async () => {
+          const res = await run('info-compact', {});
+          if (res && res.ok) {
+            say(res.already ? '이미 정리하는 중입니다.' : '정리를 시작했습니다.');
+            refresh(true);
+          }
+        })
+      );
+      list.appendChild(head);
+      list.appendChild(
+        tableBox('info', COLS_INFO, rows, tb.query ? '검색 결과 없음' : '내용 없음')
       );
 
       /* 사람이 직접 적어 두기 — 첫 줄이 제목 */
       const foot = composer(
         'info',
-        '첫 줄 제목, 아래 내용 (Ctrl+Enter · 같은 제목이면 덮어씀)',
+        '첫 줄 제목, 아래 내용',
         async (text) => {
           const lines = text.split('\n');
           const key = lines[0].trim().slice(0, 60);
@@ -1301,6 +1507,52 @@ window.TodoBoard = (function () {
         '저장'
       );
       pane(list, foot);
+    }
+
+    /* ------------------------------ 작업자 보기 ------------------------------ */
+
+    /** 지금 도는 작업자들이 각각 무슨 일을 들고 있는지 */
+    function openAgents(d) {
+      const back = el('div', 'tb-modal-back');
+      const box = el('div', 'tb-modal');
+      box.appendChild(el('div', 'tb-modal-title', '지금 도는 작업자'));
+      const live = (d.agents || []).filter((x) => x.alive);
+      if (!live.length) box.appendChild(el('div', 'tb-empty-desc', '도는 작업자가 없습니다'));
+      for (const ag of live) {
+        const t = (d.todos || []).find((x) => x.status === 'doing' && x.owner === ag.name);
+        const card = el('div', 'tb-agent');
+        const head = el('div', 'tb-agent-h');
+        head.append(el('span', 'tb-dot run'), el('div', 'tb-agent-t', t ? t.title : '일을 고르는 중'));
+        card.appendChild(head);
+        if (t) {
+          const sub = el('div', 'tb-agent-s');
+          if (t.startedAt) sub.appendChild(el('span', '', `이 일에 ${dur(Date.now() - t.startedAt)}`));
+          sub.appendChild(el('span', '', `작업자 ${dur(Date.now() - ag.startedAt)} 째`));
+          if ((t.paths || []).length) sub.appendChild(el('span', 'tb-agent-p', `🔒 ${t.paths.join(' · ')}`));
+          card.appendChild(sub);
+          card.appendChild(
+            button('진행상황 보기 →', 'ex-btn', () => {
+              back.remove();
+              tb.tab = 'doing';
+              tb.selTodo = t.id;
+              tb.side = 'progress';
+              paint();
+              refresh(true);
+            })
+          );
+        } else {
+          card.appendChild(el('div', 'tb-agent-s', `작업자 ${dur(Date.now() - ag.startedAt)} 째`));
+        }
+        box.appendChild(card);
+      }
+      const row = el('div', 'tb-row-end');
+      row.appendChild(button('닫기', 'ex-btn', () => back.remove()));
+      box.appendChild(row);
+      back.appendChild(box);
+      back.addEventListener('mousedown', (e) => {
+        if (e.target === back) back.remove();
+      });
+      root.appendChild(back);
     }
 
     /* ------------------------------ 요청문 고치기 ------------------------------ */

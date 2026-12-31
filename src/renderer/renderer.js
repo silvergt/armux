@@ -546,6 +546,14 @@ function logicalRowGlyphs(term, row) {
   return out;
 }
 
+/**
+ * 터미널에서 링크 하나를 연다 — 보이는 주소든, 글자 뒤에 숨은 주소든 같은 길로 간다.
+ * (한 군데로 모아 둬야 검사에서 갈아 끼울 수 있다)
+ */
+function openTermLink(uri) {
+  api.util.openExternal(uri);
+}
+
 /** xterm 의 링크 제공자 (registerLinkProvider 용) */
 function makeUrlLinkProvider(term, onActivate) {
   return {
@@ -724,7 +732,30 @@ function createLeaf(tab, connect, options) {
     allowProposedApi: true,
     macOptionIsMeta: true,
     rightClickSelectsWord: false,
-    drawBoldTextInBrightColors: true
+    drawBoldTextInBrightColors: true,
+    /*
+     * 글자 뒤에 숨은 링크(OSC 8).
+     *
+     * claude·gh·git 같은 도구는 "MR !95" 처럼 **보이는 글자와 주소가 다른** 링크를 낸다.
+     * 주소가 화면에 없으니 아래의 URL 제공자로는 잡히지 않고, xterm 이 제 몫으로
+     * 집어내 준다. 다만 손을 대지 않으면 xterm 기본 동작이
+     * "영어 경고 + window.open()" 인데, window.open() 에 주소를 넣지 않고 뒤에서
+     * location 을 바꾸는 꼴이라 일렉트론의 새 창 막이가 about:blank 만 보고 막아 버린다.
+     * 그래서 눌러도 아무 일이 없었다. 평범한 링크와 똑같이 기본 브라우저로 보낸다.
+     */
+    linkHandler: {
+      activate: (ev, uri) => {
+        if (ev) ev.preventDefault();
+        openTermLink(uri);
+      },
+      // 주소가 화면에 안 보이니 어디로 가는지는 띄워서 알려 준다
+      hover: (ev, uri) => {
+        if (term.element) term.element.title = uri;
+      },
+      leave: () => {
+        if (term.element) term.element.removeAttribute('title');
+      }
+    }
   });
   const fit = new FitAddon.FitAddon();
   const search = new SearchAddon.SearchAddon();
@@ -740,7 +771,7 @@ function createLeaf(tab, connect, options) {
   try {
     // 터미널 안의 링크 클릭 → 기본 브라우저로 연다.
     // 기본 애드온 대신 직접 만든 제공자를 쓴다 (여러 줄로 잘린 URL 을 잇기 위해).
-    term.registerLinkProvider(makeUrlLinkProvider(term, (uri) => api.util.openExternal(uri)));
+    term.registerLinkProvider(makeUrlLinkProvider(term, (uri) => openTermLink(uri)));
   } catch (e) {
     /* noop */
   }
